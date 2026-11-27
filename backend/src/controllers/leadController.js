@@ -506,12 +506,19 @@ exports.listLeads = async (req, res, next) => {
       conditions.push({ nextFollowUpAt: { $gte: new Date() }, closureStatus: 'OPEN' });
     } else if (req.query.followUpType === 'overdue') {
       conditions.push({ nextFollowUpAt: { $lt: new Date(), $gt: new Date(0) }, closureStatus: 'OPEN' });
-    } else if (req.query.followUpType === 'today') {
+    } else if (req.query.followUpType === 'today' || req.query.followUpType === 'due_today') {
       const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
       const [ty, tm, td] = todayStr.split('-').map(Number);
       const startToday = new Date(Date.UTC(ty, tm - 1, td, 0, 0, 0, 0) - (5 * 60 + 30) * 60 * 1000);
       const endToday = new Date(Date.UTC(ty, tm - 1, td, 23, 59, 59, 999) - (5 * 60 + 30) * 60 * 1000);
       conditions.push({ nextFollowUpAt: { $gte: startToday, $lte: endToday }, closureStatus: 'OPEN' });
+    } else if (req.query.followUpType === 'completed') {
+      const completedLeadIds = await FollowUp.distinct('lead', { status: { $in: ['Done', 'Completed'] } });
+      const activityLeadIds = await LeadActivity.distinct('lead', { action: { $in: ['Follow-up Completed', 'Sales Follow-up Completed'] } });
+      const allCompleted = [...new Set([...completedLeadIds.filter(Boolean).map(String), ...activityLeadIds.filter(Boolean).map(String)])];
+      conditions.push({ _id: { $in: allCompleted } });
+    } else if (req.query.followUpType === 'none' || req.query.followUpType === 'no_followup') {
+      conditions.push({ $or: [{ nextFollowUpAt: null }, { nextFollowUpAt: { $exists: false } }] });
     }
 
     // Disposition filter
@@ -541,40 +548,39 @@ exports.listLeads = async (req, res, next) => {
       }
     }
 
-    // Search logic
+    // Search logic across Hospital name, contact name, primary phone, contact phone, lead number
     if (search) {
+      const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const isNumeric = /^\d{1,5}$/.test(search);
-      if (isNumeric) {
-        conditions.push({ leadNumber: search.padStart(5, '0') });
-      } else if (/^[\d+\-()\s]+$/.test(search)) {
-        // Search by phone - find contacts with matching phone then get leads
-        const contacts = await ContactPerson.find({
-          phone: new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-        }).select('lead').lean();
-        const leadIds = [...new Set(contacts.map(c => c.lead.toString()))];
-        conditions.push({ _id: { $in: leadIds } });
-      } else {
-        // Search by organization name or contact person name
-        const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const orgMatch = { organizationName: new RegExp(escapedSearch, 'i') };
-        
-        // Also find contacts with matching name
-        const contacts = await ContactPerson.find({
-          name: new RegExp(escapedSearch, 'i')
-        }).select('lead').lean();
-        const leadIdsFromContacts = [...new Set(contacts.map(c => c.lead.toString()))];
-        
-        if (leadIdsFromContacts.length > 0) {
-          conditions.push({
-            $or: [
-              orgMatch,
-              { _id: { $in: leadIdsFromContacts } }
-            ]
-          });
-        } else {
-          conditions.push(orgMatch);
-        }
+      const isPhoneLike = /^[\d+\-()\s]+$/.test(search);
+
+      // Find contacts matching phone or name
+      const contactConditions = [];
+      if (isPhoneLike) {
+        contactConditions.push({ phone: new RegExp(escapedSearch, 'i') });
       }
+      contactConditions.push({ name: new RegExp(escapedSearch, 'i') });
+
+      const matchingContacts = await ContactPerson.find({
+        $or: contactConditions
+      }).select('lead').lean();
+
+      const matchedLeadIds = [...new Set(matchingContacts.filter(c => c.lead).map(c => c.lead.toString()))];
+
+      const searchOr = [
+        { organizationName: new RegExp(escapedSearch, 'i') }
+      ];
+
+      if (isNumeric) {
+        searchOr.push({ leadNumber: search.padStart(5, '0') });
+        searchOr.push({ leadNumber: search });
+      }
+
+      if (matchedLeadIds.length > 0) {
+        searchOr.push({ _id: { $in: matchedLeadIds } });
+      }
+
+      conditions.push({ $or: searchOr });
     }
 
     const filter = conditions.length > 0 ? { $and: conditions } : {};
@@ -585,7 +591,7 @@ exports.listLeads = async (req, res, next) => {
         .sort({ createdAt: -1, _id: -1 })
         .skip(skip).limit(limit)
         .populate('primaryContact')
-        .populate('currentOwner', 'fullName email username')
+        .populate('currentOwner', 'fullName email username agentRole role')
         .lean(),
       Lead.countDocuments(filter),
     ]);

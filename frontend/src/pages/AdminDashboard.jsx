@@ -1,14 +1,17 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   Typography, Grid, Paper, Button, Box, FormControl, InputLabel,
-  Select, MenuItem, TextField, Chip, Skeleton, Divider, Tooltip
+  Select, MenuItem, TextField, Chip, Skeleton, Divider, Tooltip,
+  ClickAwayListener, Popper, List, ListItemButton, ListItemIcon,
+  ListItemText, InputAdornment, IconButton, CircularProgress, Pagination
 } from '@mui/material';
 import {
   Business, CalendarMonth, Warning, People, CheckCircle, Cancel,
   FilterList, PersonOff, PersonAdd, PhoneInTalk, EventRepeat,
   OndemandVideo, TaskAlt, DirectionsWalk, CheckCircleOutline,
   WarningAmber, Insights, AssessmentOutlined, FileDownload,
-  Whatshot, AcUnit
+  Whatshot, AcUnit, Add, Search as SearchIcon, Clear,
+  Refresh as RefreshIcon, SwapHoriz, Business as BusinessIcon
 } from '@mui/icons-material';
 import { useNavigate, useLocation } from 'react-router-dom';
 import KpiCard from '../components/dashboard/KpiCard';
@@ -18,10 +21,11 @@ import ExportRawDumpModal from '../components/ExportRawDumpModal';
 import DashboardActivityModal from '../components/DashboardActivityModal';
 import LeadCategoryListingModal from '../components/LeadCategoryListingModal';
 import CalendarDatePicker from '../components/CalendarDatePicker';
+import { useHospitalDetail } from '../context/HospitalDetailContext';
 import { getAdminDashboard } from '../services/dashboardService';
 import { getAgents } from '../services/agentService';
 import { listLeads } from '../services/leadsService';
-import { DATE_FILTERS } from '../utils/constants';
+import { DATE_FILTERS, CALL_DISPOSITIONS } from '../utils/constants';
 import { getDateRangeFromFilter } from '../utils/dateHelpers';
 
 const ACTIVE_LEAD_TABS = [
@@ -42,8 +46,6 @@ export default function AdminDashboard() {
   const [selectedMonth, setSelectedMonth] = useState(() => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7));
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
-  const [recentLeads, setRecentLeads] = useState([]);
-  const [recentLoading, setRecentLoading] = useState(false);
   const [activeLeadTab, setActiveLeadTab] = useState('all');
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [activityModal, setActivityModal] = useState({
@@ -59,6 +61,31 @@ export default function AdminDashboard() {
     category: 'all',
   });
 
+  // Search & Upper Toolbar State (Parity with Calling Agent Dashboard)
+  const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const [searchAnchorEl, setSearchAnchorEl] = useState(null);
+  const [searchSuggestions, setSearchSuggestions] = useState([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState(null);
+  const [searchFocused, setSearchFocused] = useState(false);
+
+  // Upper Filter State
+  const [dispositionFilter, setDispositionFilter] = useState('');
+  const [followUpFilter, setFollowUpFilter] = useState('');
+
+  // Admin Leads Module State (Full pagination across all accessible leads)
+  const [adminLeads, setAdminLeads] = useState([]);
+  const [adminLeadsLoading, setAdminLeadsLoading] = useState(false);
+  const [leadPage, setLeadPage] = useState(1);
+  const [leadPageSize, setLeadPageSize] = useState(10);
+  const [leadTotalCount, setLeadTotalCount] = useState(0);
+  const [leadTotalPages, setLeadTotalPages] = useState(1);
+
+  const { openHospitalDetail } = useHospitalDetail();
+  const navigate = useNavigate();
+  const location = useLocation();
+
   const handleOpenCategoryModal = (cat) => {
     setCategoryModal({ open: true, category: cat });
   };
@@ -70,8 +97,6 @@ export default function AdminDashboard() {
   const handleSelectModalCategory = (cat) => {
     setCategoryModal((prev) => ({ ...prev, category: cat }));
   };
-  const navigate = useNavigate();
-  const location = useLocation();
 
   const buildDateParams = useCallback(() => {
     const params = {};
@@ -105,34 +130,45 @@ export default function AdminDashboard() {
     }
   }, [buildDateParams, filterAgentId]);
 
-  const fetchRecentLeads = useCallback(async () => {
-    setRecentLoading(true);
+  const fetchAdminLeads = useCallback(async () => {
+    setAdminLeadsLoading(true);
     try {
-      const dateParams = buildDateParams();
-      const params = { page: 1, limit: 5, ...dateParams };
-      if (filterAgentId) params.owner = filterAgentId;
+      const params = {
+        page: leadPage,
+        limit: leadPageSize,
+      };
 
-      if (activeLeadTab === 'upcoming') {
-        params.followUpType = 'upcoming';
-      } else if (activeLeadTab === 'overdue') {
-        params.followUpType = 'overdue';
-      } else if (activeLeadTab === 'unassigned') {
-        if (filterAgentId) {
-          setRecentLeads([]);
-          setRecentLoading(false);
-          return;
+      if (appliedSearch) {
+        params.search = appliedSearch;
+      }
+      if (dispositionFilter) {
+        params.latestDisposition = dispositionFilter;
+      }
+      if (followUpFilter) {
+        params.followUpType = followUpFilter;
+      }
+
+      // If no custom search or filters are active, use activeLeadTab filter
+      if (!appliedSearch && !dispositionFilter && !followUpFilter) {
+        if (activeLeadTab === 'upcoming') {
+          params.followUpType = 'upcoming';
+        } else if (activeLeadTab === 'overdue') {
+          params.followUpType = 'overdue';
+        } else if (activeLeadTab === 'unassigned') {
+          params.unassigned = 'true';
         }
-        params.unassigned = 'true';
       }
 
       const data = await listLeads(params);
-      setRecentLeads(data.leads || []);
+      setAdminLeads(data.leads || []);
+      setLeadTotalCount(data.total ?? (data.leads ? data.leads.length : 0));
+      setLeadTotalPages(data.totalPages || Math.ceil((data.total || 0) / leadPageSize) || 1);
     } catch (e) {
-      console.error('Recent leads error', e);
+      console.error('Admin leads error', e);
     } finally {
-      setRecentLoading(false);
+      setAdminLeadsLoading(false);
     }
-  }, [buildDateParams, filterAgentId, activeLeadTab]);
+  }, [leadPage, leadPageSize, appliedSearch, dispositionFilter, followUpFilter, activeLeadTab]);
 
   const fetchAgents = useCallback(async () => {
     setAgentsLoading(true);
@@ -147,27 +183,102 @@ export default function AdminDashboard() {
     }
   }, [buildDateParams]);
 
+  // Live Hospital Search Suggestions (reuses existing listLeads API with admin global scope)
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!trimmed) {
+      setSearchSuggestions([]);
+      setSearchLoading(false);
+      setSearchError(null);
+      return;
+    }
+
+    let isCurrent = true;
+    setSearchLoading(true);
+    setSearchError(null);
+
+    const timer = setTimeout(async () => {
+      try {
+        const res = await listLeads({ search: trimmed, limit: 8, page: 1 });
+        if (isCurrent) {
+          setSearchSuggestions(res.leads || []);
+          setSearchLoading(false);
+        }
+      } catch (err) {
+        if (isCurrent) {
+          setSearchError('Failed to search hospitals. Please try again.');
+          setSearchLoading(false);
+        }
+      }
+    }, 300);
+
+    return () => {
+      isCurrent = false;
+      clearTimeout(timer);
+    };
+  }, [search]);
+
+  const handleSelectSuggestion = (lead) => {
+    setSearchFocused(false);
+    openHospitalDetail(lead._id, lead);
+  };
+
+  const handleExecuteSearch = () => {
+    setSearchFocused(false);
+    setAppliedSearch(search.trim());
+    setLeadPage(1);
+    const el = document.getElementById('admin-leads-module-container');
+    if (el) el.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const handleClearSearch = () => {
+    setSearch('');
+    setAppliedSearch('');
+    setSearchSuggestions([]);
+    setSearchFocused(false);
+    setLeadPage(1);
+  };
+
+  const handleClearAllFilters = () => {
+    setSearch('');
+    setAppliedSearch('');
+    setSearchSuggestions([]);
+    setSearchFocused(false);
+    setDispositionFilter('');
+    setFollowUpFilter('');
+    setLeadPage(1);
+  };
+
+  const handleRefresh = () => {
+    fetchDashboard();
+    fetchAgents();
+    fetchAdminLeads();
+  };
+
   useEffect(() => {
     fetchDashboard();
     fetchAgents();
-    fetchRecentLeads();
-  }, [fetchDashboard, fetchAgents, fetchRecentLeads, location.key, location.state]);
+  }, [fetchDashboard, fetchAgents, location.key, location.state]);
+
+  useEffect(() => {
+    fetchAdminLeads();
+  }, [fetchAdminLeads]);
 
   useEffect(() => {
     const onLeadUpdate = () => {
       fetchDashboard();
-      fetchRecentLeads();
+      fetchAdminLeads();
     };
     window.addEventListener('telecrm:lead-updated', onLeadUpdate);
     return () => window.removeEventListener('telecrm:lead-updated', onLeadUpdate);
-  }, [fetchDashboard, fetchRecentLeads]);
+  }, [fetchDashboard, fetchAdminLeads]);
 
   // Automatic cross-agent synchronization: 30s background polling & window focus refresh
   useEffect(() => {
     const handleSync = () => {
       fetchDashboard();
       fetchAgents();
-      fetchRecentLeads();
+      fetchAdminLeads();
     };
 
     const handleFocus = () => {
@@ -192,7 +303,7 @@ export default function AdminDashboard() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       clearInterval(intervalId);
     };
-  }, [fetchDashboard, fetchAgents, fetchRecentLeads]);
+  }, [fetchDashboard, fetchAgents, fetchAdminLeads]);
 
   const displayedAgents = filterAgentId
     ? agents.filter((a) => a._id === filterAgentId)
@@ -391,6 +502,535 @@ export default function AdminDashboard() {
           coldLeads: kpis?.coldLeads ?? 0,
         }}
       />
+
+      {/* Upper Search & Quick Actions Toolbar (Parity with Calling Agent Dashboard) */}
+      <Paper
+        elevation={0}
+        sx={{
+          p: 2.5,
+          mb: 3,
+          borderRadius: 3,
+          border: '1px solid',
+          borderColor: 'divider',
+          bgcolor: 'background.paper',
+          position: 'relative',
+          boxShadow: '0 4px 20px rgba(0,0,0,0.04)',
+          '&::before': {
+            content: '""',
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 4,
+            bgcolor: 'primary.main',
+            borderTopLeftRadius: 12,
+            borderTopRightRadius: 12,
+          },
+        }}
+      >
+        <Box
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 2,
+          }}
+        >
+          {/* Left & Center: Create Lead and Hospital Search */}
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 1.5,
+              flexWrap: 'wrap',
+              flex: { xs: '1 1 100%', md: '0 1 auto' },
+            }}
+          >
+            {/* Create Lead Button */}
+            <Button
+              variant="contained"
+              startIcon={<Add />}
+              onClick={() => navigate('/leads/create')}
+              sx={{
+                borderRadius: 2,
+                px: 2.5,
+                py: 0.95,
+                fontWeight: 700,
+                fontSize: '0.9rem',
+                textTransform: 'none',
+                bgcolor: '#ea580c',
+                whiteSpace: 'nowrap',
+                boxShadow: '0 4px 14px rgba(234, 88, 12, 0.28)',
+                '&:hover': {
+                  bgcolor: '#c2410c',
+                  boxShadow: '0 6px 18px rgba(234, 88, 12, 0.38)',
+                },
+              }}
+            >
+              Create Lead
+            </Button>
+
+            {/* Hospital Search with Live Dynamic Suggestions */}
+            <ClickAwayListener onClickAway={() => setSearchFocused(false)}>
+              <Box sx={{ position: 'relative' }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                  <TextField
+                    size="small"
+                    placeholder="Search hospital, contact or phone..."
+                    value={search}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      setSearchAnchorEl(e.currentTarget);
+                      setSearchFocused(true);
+                    }}
+                    onFocus={(e) => {
+                      setSearchAnchorEl(e.currentTarget);
+                      setSearchFocused(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        handleExecuteSearch();
+                      } else if (e.key === 'Escape') {
+                        setSearchFocused(false);
+                      }
+                    }}
+                    InputProps={{
+                      startAdornment: (
+                        <InputAdornment position="start">
+                          <SearchIcon sx={{ color: '#ea580c', fontSize: 20 }} />
+                        </InputAdornment>
+                      ),
+                      endAdornment: (
+                        <InputAdornment position="end">
+                          {searchLoading && <CircularProgress size={16} sx={{ color: '#ea580c', mr: 0.5 }} />}
+                          {search ? (
+                            <IconButton size="small" onClick={handleClearSearch} edge="end">
+                              <Clear fontSize="small" />
+                            </IconButton>
+                          ) : null}
+                        </InputAdornment>
+                      ),
+                    }}
+                    sx={{
+                      width: { xs: 220, sm: 280, md: 320, lg: 360 },
+                      '& .MuiOutlinedInput-root': {
+                        borderRadius: 2,
+                        bgcolor: '#f8fafc',
+                        fontSize: '0.875rem',
+                      },
+                    }}
+                  />
+
+                  <Button
+                    variant="outlined"
+                    startIcon={<SearchIcon sx={{ fontSize: 16 }} />}
+                    onClick={handleExecuteSearch}
+                    sx={{
+                      borderRadius: 2,
+                      px: 1.8,
+                      py: 0.85,
+                      textTransform: 'none',
+                      fontWeight: 600,
+                      fontSize: '0.85rem',
+                      borderColor: '#cbd5e1',
+                      color: '#475569',
+                      bgcolor: '#ffffff',
+                      whiteSpace: 'nowrap',
+                      '&:hover': {
+                        borderColor: '#ea580c',
+                        color: '#ea580c',
+                        bgcolor: 'rgba(234, 88, 12, 0.04)',
+                      },
+                    }}
+                  >
+                    Search
+                  </Button>
+                </Box>
+
+                {/* Live Suggestions Dropdown */}
+                <Popper
+                  open={Boolean(searchFocused && search.trim() && searchAnchorEl)}
+                  anchorEl={searchAnchorEl}
+                  placement="bottom-start"
+                  style={{ width: searchAnchorEl ? Math.max(searchAnchorEl.clientWidth, 380) : 380, zIndex: 1300 }}
+                >
+                  <Paper
+                    elevation={6}
+                    sx={{
+                      mt: 1,
+                      borderRadius: 2.5,
+                      border: '1px solid #e2e8f0',
+                      bgcolor: '#ffffff',
+                      boxShadow: '0 12px 32px rgba(15, 23, 42, 0.15)',
+                      maxHeight: 380,
+                      overflowY: 'auto',
+                    }}
+                  >
+                    {searchLoading && searchSuggestions.length === 0 ? (
+                      <Box sx={{ p: 2.5, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.5 }}>
+                        <CircularProgress size={18} sx={{ color: '#ea580c' }} />
+                        <Typography variant="body2" sx={{ color: '#64748b', fontSize: '0.875rem' }}>
+                          Searching hospitals...
+                        </Typography>
+                      </Box>
+                    ) : searchError ? (
+                      <Box sx={{ p: 2, textAlign: 'center' }}>
+                        <Typography variant="body2" color="error" sx={{ fontSize: '0.875rem' }}>
+                          {searchError}
+                        </Typography>
+                      </Box>
+                    ) : searchSuggestions.length === 0 ? (
+                      <Box sx={{ p: 2.5, textAlign: 'center' }}>
+                        <Typography variant="body2" sx={{ color: '#64748b', fontSize: '0.875rem', fontWeight: 600 }}>
+                          No matching hospitals found for &quot;{search}&quot;
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: '#94a3b8', display: 'block', mt: 0.5 }}>
+                          Try searching by hospital name, contact person, or phone number.
+                        </Typography>
+                      </Box>
+                    ) : (
+                      <List disablePadding>
+                        <Box sx={{ px: 2, py: 0.75, bgcolor: '#f8fafc', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Typography variant="caption" fontWeight={700} sx={{ color: '#64748b', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                            Matching Hospitals ({searchSuggestions.length})
+                          </Typography>
+                          <Typography variant="caption" sx={{ color: '#94a3b8', fontSize: '0.7rem' }}>
+                            Click to view details
+                          </Typography>
+                        </Box>
+                        {searchSuggestions.map((lead) => {
+                          const contact = lead.primaryContact || (lead.contacts && lead.contacts[0]) || {};
+                          const contactName = contact.name || lead.contactPersonName || '—';
+                          const contactPhone = contact.phone || lead.phone || '—';
+                          const leadIdText = lead.leadNumber ? `#${lead.leadNumber}` : `#${lead._id.slice(-5)}`;
+                          const temp = (lead.leadTemperature || lead.temperature || '').toLowerCase();
+                          const ownerName = lead.currentOwner ? (lead.currentOwner.fullName || lead.currentOwner.username) : 'Unassigned';
+
+                          return (
+                            <ListItemButton
+                              key={lead._id}
+                              onClick={() => handleSelectSuggestion(lead)}
+                              sx={{
+                                px: 2,
+                                py: 1.25,
+                                borderBottom: '1px solid #f1f5f9',
+                                '&:hover': { bgcolor: 'rgba(234, 88, 12, 0.05)' },
+                              }}
+                            >
+                              <ListItemIcon sx={{ minWidth: 34 }}>
+                                <BusinessIcon sx={{ color: '#ea580c', fontSize: 20 }} />
+                              </ListItemIcon>
+                              <ListItemText
+                                primary={
+                                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                    <Typography variant="body2" fontWeight={700} sx={{ color: '#0f172a' }}>
+                                      {lead.organizationName}
+                                    </Typography>
+                                    <Chip
+                                      label={leadIdText}
+                                      size="small"
+                                      sx={{ height: 20, fontSize: '0.72rem', fontWeight: 600, bgcolor: '#f1f5f9', color: '#475569' }}
+                                    />
+                                    {temp === 'hot' && (
+                                      <Chip label="🔥 Hot" size="small" sx={{ height: 20, fontSize: '0.72rem', fontWeight: 700, bgcolor: 'rgba(239, 68, 68, 0.1)', color: '#dc2626' }} />
+                                    )}
+                                    {temp === 'warm' && (
+                                      <Chip label="🟠 Warm" size="small" sx={{ height: 20, fontSize: '0.72rem', fontWeight: 700, bgcolor: 'rgba(234, 88, 12, 0.1)', color: '#c2410c' }} />
+                                    )}
+                                    {temp === 'cold' && (
+                                      <Chip label="❄️ Cold" size="small" sx={{ height: 20, fontSize: '0.72rem', fontWeight: 700, bgcolor: 'rgba(2, 132, 199, 0.1)', color: '#0284c7' }} />
+                                    )}
+                                  </Box>
+                                }
+                                secondary={
+                                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mt: 0.5, flexWrap: 'wrap' }}>
+                                    <Typography variant="caption" sx={{ color: '#64748b' }}>
+                                      Contact: <strong>{contactName}</strong>
+                                    </Typography>
+                                    <Typography variant="caption" sx={{ color: '#64748b' }}>
+                                      Phone: <strong>{contactPhone}</strong>
+                                    </Typography>
+                                    <Typography variant="caption" sx={{ color: '#7c3aed', fontWeight: 600 }}>
+                                      • Owner: {ownerName}
+                                    </Typography>
+                                    {lead.latestDisposition && (
+                                      <Typography variant="caption" sx={{ color: '#0284c7', fontWeight: 600 }}>
+                                        • {lead.latestDisposition}
+                                      </Typography>
+                                    )}
+                                  </Box>
+                                }
+                              />
+                            </ListItemButton>
+                          );
+                        })}
+                      </List>
+                    )}
+                  </Paper>
+                </Popper>
+              </Box>
+            </ClickAwayListener>
+          </Box>
+
+          {/* Right-Side Classification Summary Cards */}
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 1.25,
+              flexWrap: 'wrap',
+              justifyContent: { xs: 'flex-start', md: 'flex-end' },
+            }}
+          >
+            <Paper
+              elevation={0}
+              onClick={() => handleOpenCategoryModal('all')}
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1,
+                px: 1.75,
+                py: 0.85,
+                borderRadius: 2,
+                cursor: 'pointer',
+                bgcolor: 'rgba(234, 88, 12, 0.08)',
+                border: '1px solid rgba(234, 88, 12, 0.25)',
+                transition: 'all 0.15s ease',
+                '&:hover': {
+                  bgcolor: 'rgba(234, 88, 12, 0.14)',
+                  borderColor: '#ea580c',
+                  transform: 'translateY(-1px)',
+                },
+              }}
+            >
+              <BusinessIcon sx={{ fontSize: 18, color: '#ea580c' }} />
+              <Box>
+                <Typography variant="caption" sx={{ color: '#64748b', fontSize: '0.72rem', display: 'block', lineHeight: 1 }}>
+                  Total Leads
+                </Typography>
+                <Typography variant="body2" fontWeight={800} sx={{ color: '#ea580c', lineHeight: 1.2 }}>
+                  {kpis?.totalLeads ?? 0}
+                </Typography>
+              </Box>
+            </Paper>
+
+            <Paper
+              elevation={0}
+              onClick={() => handleOpenCategoryModal('hot')}
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1,
+                px: 1.75,
+                py: 0.85,
+                borderRadius: 2,
+                cursor: 'pointer',
+                bgcolor: 'rgba(239, 68, 68, 0.08)',
+                border: '1px solid rgba(239, 68, 68, 0.25)',
+                transition: 'all 0.15s ease',
+                '&:hover': {
+                  bgcolor: 'rgba(239, 68, 68, 0.14)',
+                  borderColor: '#dc2626',
+                  transform: 'translateY(-1px)',
+                },
+              }}
+            >
+              <Whatshot sx={{ fontSize: 18, color: '#dc2626' }} />
+              <Box>
+                <Typography variant="caption" sx={{ color: '#64748b', fontSize: '0.72rem', display: 'block', lineHeight: 1 }}>
+                  Hot Leads
+                </Typography>
+                <Typography variant="body2" fontWeight={800} sx={{ color: '#dc2626', lineHeight: 1.2 }}>
+                  {kpis?.hotLeads ?? 0}
+                </Typography>
+              </Box>
+            </Paper>
+
+            <Paper
+              elevation={0}
+              onClick={() => handleOpenCategoryModal('warm')}
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1,
+                px: 1.75,
+                py: 0.85,
+                borderRadius: 2,
+                cursor: 'pointer',
+                bgcolor: 'rgba(234, 88, 12, 0.08)',
+                border: '1px solid rgba(234, 88, 12, 0.25)',
+                transition: 'all 0.15s ease',
+                '&:hover': {
+                  bgcolor: 'rgba(234, 88, 12, 0.14)',
+                  borderColor: '#c2410c',
+                  transform: 'translateY(-1px)',
+                },
+              }}
+            >
+              <Typography sx={{ fontSize: 15, lineHeight: 1 }}>🟠</Typography>
+              <Box>
+                <Typography variant="caption" sx={{ color: '#64748b', fontSize: '0.72rem', display: 'block', lineHeight: 1 }}>
+                  Warm Leads
+                </Typography>
+                <Typography variant="body2" fontWeight={800} sx={{ color: '#c2410c', lineHeight: 1.2 }}>
+                  {kpis?.warmLeads ?? 0}
+                </Typography>
+              </Box>
+            </Paper>
+
+            <Paper
+              elevation={0}
+              onClick={() => handleOpenCategoryModal('cold')}
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1,
+                px: 1.75,
+                py: 0.85,
+                borderRadius: 2,
+                cursor: 'pointer',
+                bgcolor: 'rgba(2, 132, 199, 0.08)',
+                border: '1px solid rgba(2, 132, 199, 0.25)',
+                transition: 'all 0.15s ease',
+                '&:hover': {
+                  bgcolor: 'rgba(2, 132, 199, 0.14)',
+                  borderColor: '#0284c7',
+                  transform: 'translateY(-1px)',
+                },
+              }}
+            >
+              <AcUnit sx={{ fontSize: 18, color: '#0284c7' }} />
+              <Box>
+                <Typography variant="caption" sx={{ color: '#64748b', fontSize: '0.72rem', display: 'block', lineHeight: 1 }}>
+                  Cold Leads
+                </Typography>
+                <Typography variant="body2" fontWeight={800} sx={{ color: '#0284c7', lineHeight: 1.2 }}>
+                  {kpis?.coldLeads ?? 0}
+                </Typography>
+              </Box>
+            </Paper>
+          </Box>
+        </Box>
+
+        {/* Row 2: Integrated Filters & Controls */}
+        <Divider sx={{ my: 2, borderColor: '#f1f5f9' }} />
+        <Box
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 1.5,
+          }}
+        >
+          {/* Left: Disposition & Follow-up Status Filters */}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+            <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 190 } }}>
+              <InputLabel id="upper-disposition-label" sx={{ fontSize: '0.85rem' }}>Latest Disposition</InputLabel>
+              <Select
+                labelId="upper-disposition-label"
+                value={dispositionFilter}
+                label="Latest Disposition"
+                onChange={(e) => {
+                  setDispositionFilter(e.target.value);
+                  setLeadPage(1);
+                }}
+                sx={{ borderRadius: 2, bgcolor: '#f8fafc', fontSize: '0.85rem' }}
+              >
+                <MenuItem value="">All Dispositions</MenuItem>
+                {CALL_DISPOSITIONS.map((d) => (
+                  <MenuItem key={d} value={d} sx={{ fontSize: '0.85rem' }}>{d}</MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+
+            <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 180 } }}>
+              <InputLabel id="upper-followup-label" sx={{ fontSize: '0.85rem' }}>Follow-up Status</InputLabel>
+              <Select
+                labelId="upper-followup-label"
+                value={followUpFilter}
+                label="Follow-up Status"
+                onChange={(e) => {
+                  setFollowUpFilter(e.target.value);
+                  setLeadPage(1);
+                }}
+                sx={{ borderRadius: 2, bgcolor: '#f8fafc', fontSize: '0.85rem' }}
+              >
+                <MenuItem value="">All Follow-ups</MenuItem>
+                <MenuItem value="today" sx={{ fontSize: '0.85rem' }}>Due Today</MenuItem>
+                <MenuItem value="upcoming" sx={{ fontSize: '0.85rem' }}>Upcoming</MenuItem>
+                <MenuItem value="overdue" sx={{ fontSize: '0.85rem' }}>Overdue</MenuItem>
+                <MenuItem value="completed" sx={{ fontSize: '0.85rem' }}>Completed</MenuItem>
+                <MenuItem value="none" sx={{ fontSize: '0.85rem' }}>No Follow-up</MenuItem>
+              </Select>
+            </FormControl>
+
+            {(search || appliedSearch || dispositionFilter || followUpFilter) && (
+              <Button
+                size="small"
+                variant="outlined"
+                color="inherit"
+                onClick={handleClearAllFilters}
+                startIcon={<Clear fontSize="small" />}
+                sx={{
+                  borderRadius: 2,
+                  textTransform: 'none',
+                  color: '#64748b',
+                  borderColor: '#cbd5e1',
+                  py: 0.75,
+                  px: 1.5,
+                  fontSize: '0.85rem',
+                  '&:hover': {
+                    borderColor: '#94a3b8',
+                    bgcolor: 'rgba(100, 116, 139, 0.04)',
+                  },
+                }}
+              >
+                Clear Filters
+              </Button>
+            )}
+          </Box>
+
+          {/* Right: Refresh & Transfer History Controls */}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<RefreshIcon sx={{ fontSize: 18 }} />}
+              onClick={handleRefresh}
+              sx={{
+                borderRadius: 2,
+                textTransform: 'none',
+                color: '#475569',
+                borderColor: '#cbd5e1',
+                bgcolor: '#ffffff',
+                fontSize: '0.85rem',
+                '&:hover': { borderColor: '#ea580c', color: '#ea580c', bgcolor: 'rgba(234, 88, 12, 0.04)' },
+              }}
+            >
+              Refresh
+            </Button>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<SwapHoriz sx={{ fontSize: 18 }} />}
+              onClick={() => navigate('/transfer-requests')}
+              sx={{
+                borderRadius: 2,
+                textTransform: 'none',
+                color: '#475569',
+                borderColor: '#cbd5e1',
+                bgcolor: '#ffffff',
+                fontSize: '0.85rem',
+                '&:hover': { borderColor: '#ea580c', color: '#ea580c', bgcolor: 'rgba(234, 88, 12, 0.04)' },
+              }}
+            >
+              Transfer History
+            </Button>
+          </Box>
+        </Box>
+      </Paper>
 
 
       {/* Filter & Daily Activity Area */}
@@ -756,16 +1396,36 @@ export default function AdminDashboard() {
         <AgentPerformanceTable agents={displayedAgents} allAgents={agents} loading={agentsLoading} />
       </Paper>
 
-      {/* Recent Leads - Active work */}
-      <Paper elevation={0} sx={{ 
-        p: 3, 
-        borderRadius: 3, 
-        border: '1px solid', 
-        borderColor: 'divider',
-        bgcolor: 'background.paper'
-      }}>
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-          <Typography variant="h6" fontWeight={700}>Recent Hospitals / Leads (Latest 5)</Typography>
+      {/* Hospitals / Leads Table Section */}
+      <Paper
+        id="admin-leads-module-container"
+        elevation={0}
+        sx={{ 
+          p: 3, 
+          borderRadius: 3, 
+          border: '1px solid', 
+          borderColor: 'divider',
+          bgcolor: 'background.paper'
+        }}
+      >
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1 }}>
+          <Box>
+            <Typography variant="h6" fontWeight={700}>
+              {appliedSearch || dispositionFilter || followUpFilter
+                ? `Search & Filter Results (${leadTotalCount} ${leadTotalCount === 1 ? 'hospital found' : 'hospitals found'})`
+                : `Hospitals & Leads (${leadTotalCount} total)`}
+            </Typography>
+            {(appliedSearch || dispositionFilter || followUpFilter) && (
+              <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.25 }}>
+                Filtered by:{' '}
+                {[
+                  appliedSearch && `Search: "${appliedSearch}"`,
+                  dispositionFilter && `Disposition: ${dispositionFilter}`,
+                  followUpFilter && `Follow-up: ${followUpFilter}`,
+                ].filter(Boolean).join(' • ')}
+              </Typography>
+            )}
+          </Box>
           <Button 
             size="small" 
             variant="contained" 
@@ -779,20 +1439,27 @@ export default function AdminDashboard() {
               }
             }}
           >
-            View All
+            Open Full Leads List
           </Button>
         </Box>
 
-        {/* Filter buttons above Active Leads table */}
+        {/* Filter buttons above Leads table (active when no custom search/upper filter is overriding) */}
         <Box sx={{ display: 'flex', gap: 1, mb: 2.5, flexWrap: 'wrap' }}>
           {ACTIVE_LEAD_TABS.map((tab) => {
-            const isSelected = activeLeadTab === tab.id;
+            const isSelected = activeLeadTab === tab.id && !appliedSearch && !dispositionFilter && !followUpFilter;
             return (
               <Button
                 key={tab.id}
                 size="small"
                 variant={isSelected ? 'contained' : 'outlined'}
-                onClick={() => setActiveLeadTab(tab.id)}
+                onClick={() => {
+                  setActiveLeadTab(tab.id);
+                  setAppliedSearch('');
+                  setSearch('');
+                  setDispositionFilter('');
+                  setFollowUpFilter('');
+                  setLeadPage(1);
+                }}
                 sx={{
                   textTransform: 'none',
                   borderRadius: 2,
@@ -829,13 +1496,28 @@ export default function AdminDashboard() {
         </Box>
 
         <LeadTable
-          leads={recentLeads}
-          loading={recentLoading}
+          leads={adminLeads}
+          loading={adminLeadsLoading}
           onLeadDeleted={() => {
-            fetchRecentLeads();
+            fetchAdminLeads();
             fetchDashboard();
           }}
         />
+
+        {/* Lead Table Pagination */}
+        {leadTotalPages > 1 && (
+          <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', mt: 3, pt: 2, borderTop: '1px solid #f1f5f9' }}>
+            <Pagination
+              count={leadTotalPages}
+              page={leadPage}
+              onChange={(e, val) => setLeadPage(val)}
+              color="primary"
+              shape="rounded"
+              showFirstButton
+              showLastButton
+            />
+          </Box>
+        )}
       </Paper>
     </Box>
   );

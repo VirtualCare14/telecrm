@@ -146,17 +146,21 @@ exports.adminDashboard = async (req, res, next) => {
 
     const now = new Date();
 
-    // 1. New Leads (Created in date range)
+    // 1. Total Leads and Temperature breakdown (All accessible leads, scoped to targetAgentId if selected)
+    const allLeadsMatch = { ...agentLeadMatch };
+    const totalLeadsPromise = Lead.countDocuments(allLeadsMatch);
+    const hotLeadsPromise = Lead.countDocuments({ ...allLeadsMatch, leadTemperature: { $in: ['Hot', 'hot', 'HOT'] } });
+    const warmLeadsPromise = Lead.countDocuments({ ...allLeadsMatch, leadTemperature: { $in: ['Warm', 'warm', 'WARM'] } });
+    const coldLeadsPromise = Lead.countDocuments({ ...allLeadsMatch, leadTemperature: { $in: ['Cold', 'cold', 'COLD'] } });
+
+    // 1b. New Leads (Created in date range for dailyActivity)
     const newLeadsMatch = { ...agentLeadMatch };
     if (start || end) {
       newLeadsMatch.createdAt = {};
       if (start) newLeadsMatch.createdAt.$gte = start;
       if (end) newLeadsMatch.createdAt.$lte = end;
     }
-    const totalLeadsPromise = Lead.countDocuments(newLeadsMatch);
-    const hotLeadsPromise = Lead.countDocuments({ ...newLeadsMatch, leadTemperature: { $in: ['Hot', 'hot', 'HOT'] } });
-    const warmLeadsPromise = Lead.countDocuments({ ...newLeadsMatch, leadTemperature: { $in: ['Warm', 'warm', 'WARM'] } });
-    const coldLeadsPromise = Lead.countDocuments({ ...newLeadsMatch, leadTemperature: { $in: ['Cold', 'cold', 'COLD'] } });
+    const newLeadsPromise = Lead.countDocuments(newLeadsMatch);
 
     // 2. Calls (Called in date range by user)
     const callMatch = {};
@@ -311,6 +315,7 @@ exports.adminDashboard = async (req, res, next) => {
       hotLeads,
       warmLeads,
       coldLeads,
+      newLeads,
       dailyCalls,
       dailyDemosScheduled,
       dailyDemosCompleted,
@@ -329,6 +334,7 @@ exports.adminDashboard = async (req, res, next) => {
       hotLeadsPromise,
       warmLeadsPromise,
       coldLeadsPromise,
+      newLeadsPromise,
       dailyCallsPromise,
       dailyDemosScheduledPromise,
       dailyDemosCompletedPromise,
@@ -370,7 +376,7 @@ exports.adminDashboard = async (req, res, next) => {
         overdueFollowups: dailyOverdueFollowups || 0,
         won: totalWon || 0,
         lost: totalLost || 0,
-        newLeads: totalLeads || 0,
+        newLeads: newLeads || 0,
         hotLeads: hotLeads || 0,
         warmLeads: warmLeads || 0,
         coldLeads: coldLeads || 0,
