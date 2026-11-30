@@ -445,7 +445,7 @@ export default function TodayActionsSection({
         ) : (
           <Stack spacing={1.5}>
             {visibleItems.map((item, idx) => {
-              const leadId = item._id || item.id;
+              const leadId = (item.lead && typeof item.lead === 'object' ? item.lead._id : item.lead) || item._id || item.id;
               const contactName = item.primaryContact?.name || item.contactName || 'Primary Contact';
               const contactPhone = item.primaryContact?.phone || item.phone || '';
               const designation = item.primaryContact?.designation || item.designation || '';

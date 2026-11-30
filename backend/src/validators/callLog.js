@@ -1,9 +1,10 @@
 const { body } = require('express-validator');
 
 exports.createCallLog = [
-  body('calledContactId').optional().trim(),
-  body('calledContactName').optional().trim(),
-  body('contactName').optional().trim(),
+  body('calledContactId').optional({ checkFalsy: true }).trim(),
+  body('calledContactName').optional({ checkFalsy: true }).trim(),
+  body('calledContactPhone').optional({ checkFalsy: true }).trim(),
+  body('contactName').optional({ checkFalsy: true }).trim(),
   body('disposition').trim().notEmpty().withMessage('disposition is required'),
   body('leadTemperature').optional().trim(),
   body('remark').trim().notEmpty().withMessage('remark is required'),
@@ -16,10 +17,5 @@ exports.createCallLog = [
     }
     return true;
   }),
-  body().custom((value) => {
-    if (!value.calledContactId && !value.calledContactName && !value.contactName) {
-      throw new Error('Please select or enter a contact person');
-    }
-    return true;
-  }),
 ];
+

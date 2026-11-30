@@ -560,6 +560,11 @@ export default function LeadDetails() {
         softwareName: '',
       });
       await refresh();
+      window.dispatchEvent(
+        new CustomEvent('telecrm:lead-updated', {
+          detail: { leadId: id },
+        })
+      );
     } catch (err) {
       setCallError(err.response?.data?.message || 'Unable to add call log');
     }

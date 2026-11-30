@@ -38,44 +38,54 @@ exports.createCallLog = async (req, res, next) => {
     }
 
     if (!contactId) {
-      const contactName = (req.body.calledContactName || req.body.contactName || (typeof calledContactId === 'string' && !mongoose.Types.ObjectId.isValid(calledContactId) ? calledContactId : '')).trim();
-      if (!contactName) {
-        await session.abortTransaction();
-        session.endSession();
-        return res.status(400).json({ message: 'Please select or enter a contact person' });
-      }
+      let contactName = (req.body.calledContactName || req.body.contactName || (typeof calledContactId === 'string' && !mongoose.Types.ObjectId.isValid(calledContactId) ? calledContactId : '')).trim();
 
-      let contact = await ContactPerson.findOne({
-        lead: leadId,
-        name: new RegExp(`^${contactName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
-      }).session(session);
-
-      if (!contact) {
-        const phone = (req.body.calledContactPhone || req.body.contactPhone || '').trim() || '—';
-        const hasPrimary = await ContactPerson.findOne({ lead: leadId, isPrimary: true }).session(session);
-        const createdContacts = await ContactPerson.create([{
-          lead: leadId,
-          name: contactName,
-          phone,
-          isPrimary: !hasPrimary,
-          createdBy: req.userId,
-        }], { session });
-        contact = createdContacts[0];
-
-        if (!lead.primaryContact || !hasPrimary) {
-          lead.primaryContact = contact._id;
-          await lead.save({ session });
+      // If no contact name passed in body, try to use lead's existing primaryContact
+      if (!contactName && lead.primaryContact) {
+        const prim = await ContactPerson.findById(lead.primaryContact).session(session);
+        if (prim) {
+          contactId = prim._id;
         }
       }
-      contactId = contact._id;
+
+      if (!contactId) {
+        if (!contactName) {
+          contactName = lead.contactPersonName || lead.organizationName || 'Primary Contact';
+        }
+
+        let contact = await ContactPerson.findOne({
+          lead: leadId,
+          name: new RegExp(`^${contactName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
+        }).session(session);
+
+        if (!contact) {
+          const phone = (req.body.calledContactPhone || req.body.contactPhone || lead.phone || '').trim() || '—';
+          const hasPrimary = await ContactPerson.findOne({ lead: leadId, isPrimary: true }).session(session);
+          const createdContacts = await ContactPerson.create([{
+            lead: leadId,
+            name: contactName,
+            phone,
+            isPrimary: !hasPrimary,
+            createdBy: req.userId,
+          }], { session });
+          contact = createdContacts[0];
+
+          if (!lead.primaryContact || !hasPrimary) {
+            lead.primaryContact = contact._id;
+            await lead.save({ session });
+          }
+        }
+        contactId = contact._id;
+      }
     }
 
     const calledAtVal = calledAt ? new Date(calledAt) : new Date();
-    const normalizedTemp = leadTemperature
+    const normalizedTemp = leadTemperature && typeof leadTemperature === 'string' && leadTemperature.trim()
       ? (leadTemperature.trim().charAt(0).toUpperCase() + leadTemperature.trim().slice(1).toLowerCase())
       : undefined;
 
-    const followUpAtVal = followUpAt ? (parseFollowUpDateTimeIST(followUpAt) || new Date(followUpAt)) : undefined;
+    const rawFollowUp = followUpAt ? (parseFollowUpDateTimeIST(followUpAt) || new Date(followUpAt)) : undefined;
+    const followUpAtVal = (rawFollowUp && !isNaN(rawFollowUp.getTime())) ? rawFollowUp : undefined;
 
     const call = await CallLog.create([{
       lead: leadId,
@@ -93,47 +103,58 @@ exports.createCallLog = async (req, res, next) => {
     // Update lead summary fields
     const callerName = req.user?.fullName || req.user?.username || 'Agent';
     const update = {
-      latestDisposition: disposition,
-      disposition,
-      dispositionUpdatedBy: req.userId,
-      dispositionUpdatedByName: callerName,
-      dispositionUpdatedAt: new Date(),
-      latestRemark: remark,
-      lastCalledAt: calledAtVal,
-      updatedBy: req.userId,
-      updatedByName: callerName,
+      $set: {
+        latestDisposition: disposition,
+        disposition,
+        dispositionUpdatedBy: req.userId,
+        dispositionUpdatedByName: callerName,
+        dispositionUpdatedAt: new Date(),
+        latestRemark: remark,
+        lastCalledAt: calledAtVal,
+        updatedBy: req.userId,
+        updatedByName: callerName,
+      }
     };
     if (normalizedTemp) {
-      update.leadTemperature = normalizedTemp;
-      update.temperatureUpdatedBy = req.userId;
-      update.temperatureUpdatedByName = callerName;
-      update.temperatureUpdatedAt = new Date();
+      update.$set.leadTemperature = normalizedTemp;
+      update.$set.temperatureUpdatedBy = req.userId;
+      update.$set.temperatureUpdatedByName = callerName;
+      update.$set.temperatureUpdatedAt = new Date();
 
-      if (!update.$push) update.$push = {};
-      update.$push.temperatureHistory = {
-        temperature: normalizedTemp,
-        previousTemperature: lead.leadTemperature || null,
-        changedBy: req.userId,
-        changedByName: callerName,
-        changedAt: new Date(),
-        source: 'Call Log',
-        remark: remark || `Temperature updated to "${normalizedTemp}" via Call Log`,
+      update.$push = {
+        temperatureHistory: {
+          temperature: normalizedTemp,
+          previousTemperature: lead.leadTemperature || null,
+          changedBy: req.userId,
+          changedByName: callerName,
+          changedAt: new Date(),
+          source: 'Call Log',
+          remark: remark || `Temperature updated to "${normalizedTemp}" via Call Log`,
+        }
       };
     }
-    if (disposition && disposition.toLowerCase() === 'won' && lead.closureStatus !== 'WON') {
-      update.closureStatus = 'WON';
-      update.status = 'WON';
-      update.closedBy = req.userId;
-      update.closedAt = new Date();
-    } else if (disposition && disposition.toLowerCase() === 'lost' && lead.closureStatus !== 'LOST') {
-      update.closureStatus = 'LOST';
-      update.status = 'LOST';
-      update.closedBy = req.userId;
-      update.closedAt = new Date();
+    const isWon = disposition && disposition.toLowerCase() === 'won';
+    const isLost = disposition && disposition.toLowerCase() === 'lost';
+    if (isWon && lead.closureStatus !== 'WON') {
+      update.$set.closureStatus = 'WON';
+      update.$set.status = 'WON';
+      update.$set.closedBy = req.userId;
+      update.$set.closedAt = new Date();
+      update.$set.nextFollowUpAt = null;
+    } else if (isLost && lead.closureStatus !== 'LOST') {
+      update.$set.closureStatus = 'LOST';
+      update.$set.status = 'LOST';
+      update.$set.closedBy = req.userId;
+      update.$set.closedAt = new Date();
+      update.$set.nextFollowUpAt = null;
     }
-    if (followUpAtVal) update.nextFollowUpAt = followUpAtVal;
-    if (existingSoftwareUsed) update.existingSoftwareUsed = existingSoftwareUsed;
-    if (softwareName) update.softwareName = softwareName;
+    if (followUpAtVal) {
+      update.$set.nextFollowUpAt = followUpAtVal;
+    } else if (req.body.clearFollowUp === true || req.body.followUpAt === null || isWon || isLost) {
+      update.$set.nextFollowUpAt = null;
+    }
+    if (existingSoftwareUsed) update.$set.existingSoftwareUsed = existingSoftwareUsed;
+    if (softwareName) update.$set.softwareName = softwareName;
 
     await Lead.findByIdAndUpdate(leadId, update, { session });
 

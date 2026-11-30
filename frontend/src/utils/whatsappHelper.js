@@ -1,24 +1,56 @@
 import { formatDate } from './dateHelpers.js';
 
 /**
- * Normalizes a phone number for WhatsApp wa.me link.
- * Handles 10-digit Indian numbers, leading zeros, +91, spaces, dashes, etc.
+ * Safely extracts a phone string from a string, number, contact object, or lead object.
+ * Never stringifies arbitrary objects into "[object Object]".
  *
- * @param {string} phone
+ * @param {string|number|Object} input
+ * @returns {string}
+ */
+export function extractPhoneString(input) {
+  if (input === null || input === undefined) return '';
+  if (typeof input === 'string') return input.trim();
+  if (typeof input === 'number' && !Number.isNaN(input)) return String(input);
+  if (typeof input === 'object') {
+    if (typeof input.phone === 'string' && input.phone.trim()) return input.phone.trim();
+    if (typeof input.phone === 'number' && !Number.isNaN(input.phone)) return String(input.phone);
+    if (typeof input.mobile === 'string' && input.mobile.trim()) return input.mobile.trim();
+    if (typeof input.mobile === 'number' && !Number.isNaN(input.mobile)) return String(input.mobile);
+    if (typeof input.number === 'string' && input.number.trim()) return input.number.trim();
+    if (typeof input.number === 'number' && !Number.isNaN(input.number)) return String(input.number);
+    if (typeof input.whatsapp === 'string' && input.whatsapp.trim()) return input.whatsapp.trim();
+    if (input.primaryContact && typeof input.primaryContact === 'object') {
+      return extractPhoneString(input.primaryContact);
+    }
+  }
+  return '';
+}
+
+/**
+ * Normalizes a phone number for WhatsApp wa.me link.
+ * Handles 10-digit Indian numbers, leading zeros, +91, spaces, dashes, and contact/lead objects.
+ *
+ * @param {string|number|Object} phone
  * @returns {{ isValid: boolean, normalized: string, raw: string, displayPhone: string, error?: string }}
  */
 export function normalizeWhatsAppPhone(phone) {
-  if (!phone || typeof phone !== 'string') {
+  const phoneStr = extractPhoneString(phone);
+  if (!phoneStr) {
     return {
       isValid: false,
       normalized: '',
-      raw: phone || '',
+      raw: typeof phone === 'string' ? phone : '',
       displayPhone: '',
       error: 'No phone number provided.',
     };
   }
 
-  let clean = phone.replace(/\D/g, '');
+  let clean = phoneStr.replace(/\D/g, '');
+
+  // Strip leading 00 international dialing prefix if present (e.g. 0091...)
+  if (clean.startsWith('00') && clean.length > 10) {
+    clean = clean.slice(2);
+  }
 
   // 10 digits: standard Indian mobile number without country code
   if (clean.length === 10) {
@@ -35,8 +67,8 @@ export function normalizeWhatsAppPhone(phone) {
     return {
       isValid: false,
       normalized: '',
-      raw: phone,
-      displayPhone: phone,
+      raw: phoneStr,
+      displayPhone: phoneStr,
       error: 'Phone number must contain at least 10 digits.',
     };
   }
@@ -48,7 +80,7 @@ export function normalizeWhatsAppPhone(phone) {
   return {
     isValid: true,
     normalized: clean,
-    raw: phone,
+    raw: phoneStr,
     displayPhone: formattedDisplay,
   };
 }
@@ -229,6 +261,59 @@ export function generateDemoWhatsAppMessage({
 }
 
 /**
+ * Generates the standardized customer/hospital WhatsApp Demo Invitation message.
+ * Omits Hospital Location line if Maps URL is unavailable.
+ *
+ * @param {Object} params
+ * @returns {string}
+ */
+export function generateCustomerDemoInvitationMessage({
+  hospitalName,
+  organizationName,
+  demoDate,
+  demoTime,
+  googleMapsUrl,
+  remarks,
+  agenda,
+  lead,
+}) {
+  const org = (hospitalName || organizationName || lead?.organizationName || 'your hospital').trim();
+  const dateStr = demoDate ? formatDate(demoDate) : 'Upcoming';
+  const timeStr = demoTime ? String(demoTime).trim() : 'Scheduled Time';
+
+  let resolvedMapsUrl = '';
+  if (typeof googleMapsUrl === 'string' && /^https?:\/\//i.test(googleMapsUrl.trim())) {
+    resolvedMapsUrl = googleMapsUrl.trim();
+  } else if (lead || organizationName || hospitalName) {
+    const locRes = resolveHospitalMapsLink({
+      hospitalCoordinates: lead?.hospitalCoordinates,
+      address: lead?.address,
+      organizationName: org,
+      lead,
+    });
+    if (locRes.isAvailable && locRes.url) {
+      resolvedMapsUrl = locRes.url;
+    }
+  }
+
+  const agendaText = (agenda || remarks || '').trim();
+
+  let msg = `Hello,\n\nWe have scheduled a product demo for *${org}*.\n\n📅 Date: ${dateStr}\n⏰ Time: ${timeStr}`;
+
+  if (resolvedMapsUrl) {
+    msg += `\n\n📍 Hospital Location: ${resolvedMapsUrl}`;
+  }
+
+  if (agendaText) {
+    msg += `\n\n${agendaText}`;
+  }
+
+  msg += `\n\nLooking forward to connecting with you.\n\nRegards,\nOrange Virtual Connect`;
+
+  return msg;
+}
+
+/**
  * Generates dynamic pre-filled WhatsApp notification message for Sales Agent.
  *
  * @param {Object} params
@@ -322,29 +407,55 @@ export function generateSalesAgentTemplate({
 }
 
 /**
- * Creates a valid wa.me URL with phone number and pre-filled encoded text.
+ * Creates a valid wa.me URL with phone number and optional pre-filled encoded text.
  *
- * @param {string} phone
- * @param {string} message
- * @returns {{ success: boolean, url: string, error?: string }}
+ * @param {string|number|Object} phone
+ * @param {string} [message]
+ * @returns {{ success: boolean, url: string, displayPhone?: string, error?: string }}
  */
-export function createWhatsAppUrl(phone, message) {
+export function createWhatsAppUrl(phone, message = '') {
   const norm = normalizeWhatsAppPhone(phone);
   if (!norm.isValid) {
     return {
       success: false,
       url: '',
-      error: norm.error || 'Invalid Sales Agent phone number for WhatsApp.',
+      error: norm.error || 'Invalid phone number for WhatsApp.',
     };
   }
 
-  const encodedText = encodeURIComponent((message || '').trim());
-  const url = `https://wa.me/${norm.normalized}?text=${encodedText}`;
+  const trimmedMsg = typeof message === 'string' ? message.trim() : '';
+  const url = trimmedMsg
+    ? `https://wa.me/${norm.normalized}?text=${encodeURIComponent(trimmedMsg)}`
+    : `https://wa.me/${norm.normalized}`;
+
   return {
     success: true,
     url,
     displayPhone: norm.displayPhone,
   };
+}
+
+/**
+ * Safely validates and opens a WhatsApp URL in a new browser tab.
+ * Prevents [object Object] navigation or malformed redirects.
+ *
+ * @param {string|number|Object} phone
+ * @param {string} [message]
+ * @returns {{ success: boolean, url: string, displayPhone?: string, error?: string }}
+ */
+export function openWhatsAppChat(phone, message = '') {
+  const urlRes = createWhatsAppUrl(phone, message);
+  if (!urlRes.success || !urlRes.url || typeof urlRes.url !== 'string' || !urlRes.url.startsWith('https://wa.me/')) {
+    return {
+      success: false,
+      url: '',
+      error: urlRes.error || 'Cannot open WhatsApp: missing or invalid phone number.',
+    };
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    window.open(urlRes.url, '_blank', 'noopener,noreferrer');
+  }
+  return urlRes;
 }
 
 /**

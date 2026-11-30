@@ -158,7 +158,7 @@ export default function AgentDashboard() {
   const user = useAuthStore((s) => s.user);
   const clearAuth = useAuthStore((s) => s.clearAuth);
   const navigate = useNavigate();
-  const { openHospitalDetail } = useHospitalDetail();
+  const { openHospitalDetail, openCallLog } = useHospitalDetail();
   const location = useLocation();
 
   const agentName = user?.fullName || user?.username || 'Agent';
@@ -675,6 +675,26 @@ export default function AgentDashboard() {
     prefillTime = '10:00',
     defaultDisposition = ''
   ) => {
+    if (openCallLog && lead) {
+      let fDate = '';
+      if (prefillFollowUp) {
+        if (prefillDate) {
+          fDate = prefillDate;
+        } else {
+          const tomorrow = new Date();
+          tomorrow.setDate(tomorrow.getDate() + 1);
+          fDate = formatDateToYYYYMMDD(tomorrow);
+        }
+      }
+      openCallLog(lead, {
+        prefill: {
+          disposition: defaultDisposition || (prefillFollowUp ? 'Follow-up Required' : ''),
+          followUpDate: fDate,
+          followUpTime: prefillTime || '10:00',
+        },
+      });
+      return;
+    }
     setSelectedLead(lead);
     setCallTemperature(lead?.leadTemperature || lead?.temperature || '');
     setCallDisposition(defaultDisposition || (prefillFollowUp ? 'Follow-up Required' : ''));
@@ -1026,16 +1046,9 @@ export default function AgentDashboard() {
         handleOpenRecordCall(lead);
       }
     } else if (nextAction.action === 'schedule_followup') {
-      setSelectedLead(lead);
-      setCallDisposition('Interested');
-      setCallRemark('');
-      setScheduleFollowUp(true);
       const tomorrow = new Date();
       tomorrow.setDate(tomorrow.getDate() + 1);
-      setFollowUpDate(formatDateToYYYYMMDD(tomorrow));
-      setFollowUpTime('10:00');
-      setCallError(null);
-      setRecordCallOpen(true);
+      handleOpenRecordCall(lead, true, formatDateToYYYYMMDD(tomorrow), '10:00', 'Follow-up Required');
     } else if (nextAction.action === 'record_call') {
       handleOpenRecordCall(lead);
     } else {
@@ -1046,29 +1059,28 @@ export default function AgentDashboard() {
   // Handle Today's Actions queue dynamic action clicks
   const handleTodayActionTrigger = (actionType, lead) => {
     if (!lead) return;
+    const actualLead = (lead.lead && typeof lead.lead === 'object') ? { ...lead.lead, ...lead } : lead;
+    const leadId = actualLead._id || actualLead.id || (typeof lead.lead === 'string' ? lead.lead : null);
+    if (!actualLead._id && leadId) {
+      actualLead._id = leadId;
+    }
+
     if (actionType === 'demo') {
-      handleOpenDemo(lead);
+      handleOpenDemo(actualLead);
     } else if (actionType === 'outcome') {
       if (isSalesAgent) {
-        handleOpenOutcome(lead, lead.latestDemo?.status === 'Done' ? 'WON' : undefined);
+        handleOpenOutcome(actualLead, actualLead.latestDemo?.status === 'Done' ? 'WON' : undefined);
       } else {
-        handleOpenRecordCall(lead);
+        handleOpenRecordCall(actualLead);
       }
     } else if (actionType === 'schedule_followup') {
-      setSelectedLead(lead);
-      setCallDisposition('Interested');
-      setCallRemark('');
-      setScheduleFollowUp(true);
       const tomorrow = new Date();
       tomorrow.setDate(tomorrow.getDate() + 1);
-      setFollowUpDate(formatDateToYYYYMMDD(tomorrow));
-      setFollowUpTime('10:00');
-      setCallError(null);
-      setRecordCallOpen(true);
+      handleOpenRecordCall(actualLead, true, formatDateToYYYYMMDD(tomorrow), '10:00', 'Follow-up Required');
     } else if (actionType === 'record_call' || actionType === 'followup_now') {
-      handleOpenRecordCall(lead);
+      handleOpenRecordCall(actualLead, false, '', '10:00', actionType === 'followup_now' ? 'Follow-up Required' : '');
     } else {
-      openHospitalDetail(lead._id, lead);
+      openHospitalDetail(leadId, actualLead);
     }
   };
 

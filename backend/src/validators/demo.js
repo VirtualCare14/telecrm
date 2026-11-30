@@ -11,14 +11,22 @@ exports.createDemo = [
     .trim()
     .notEmpty()
     .withMessage('Demo time is required'),
+  body('salesAgent')
+    .optional({ checkFalsy: true })
+    .isMongoId()
+    .withMessage('Assigned Sales Agent must be a valid user ID'),
   body('status')
     .optional()
     .trim()
     .isIn(['Planned'])
     .withMessage('A newly scheduled demo must have status Planned'),
   body('remarks')
-    .optional()
+    .optional({ checkFalsy: true })
     .isString(),
+  body('googleMapsUrl')
+    .optional({ checkFalsy: true })
+    .isString()
+    .withMessage('Google Maps Location URL must be a string'),
 ];
 
 exports.updateDemoStatus = [

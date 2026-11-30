@@ -29,15 +29,63 @@ function getScheduledDateTime(dateInput, timeInput) {
 
 exports.createDemo = async (req, res, next) => {
   const session = await mongoose.startSession();
-  session.startTransaction();
+  let useTransaction = false;
+  try {
+    session.startTransaction();
+    useTransaction = true;
+  } catch (_) {
+    useTransaction = false;
+  }
+
+  const abortSafely = async () => {
+    if (useTransaction) {
+      try {
+        await session.abortTransaction();
+      } catch (_) {}
+    }
+    try {
+      session.endSession();
+    } catch (_) {}
+  };
+
   try {
     const leadId = req.params.id;
-    const { demoDate, demoTime, remarks = '', salesAgent: targetSalesAgent, salesAgentId } = req.body;
+    if (!mongoose.Types.ObjectId.isValid(leadId)) {
+      await abortSafely();
+      return res.status(400).json({ message: 'Invalid lead ID' });
+    }
 
-    const lead = await Lead.findById(leadId).populate('primaryContact').session(session);
+    const { demoDate, demoTime, remarks = '', salesAgent: targetSalesAgent, salesAgentId, googleMapsUrl: bodyMapsUrl } = req.body;
+
+    if (!demoDate) {
+      await abortSafely();
+      return res.status(400).json({ message: 'Demo date is required' });
+    }
+    const demoDateVal = new Date(demoDate);
+    if (isNaN(demoDateVal.getTime())) {
+      await abortSafely();
+      return res.status(400).json({ message: 'Invalid demo date format' });
+    }
+    if (!demoTime || !String(demoTime).trim()) {
+      await abortSafely();
+      return res.status(400).json({ message: 'Demo time is required' });
+    }
+
+    const rawTargetAgent = targetSalesAgent || salesAgentId;
+    const extractedAgentId = rawTargetAgent && typeof rawTargetAgent === 'object'
+      ? (rawTargetAgent._id || rawTargetAgent.id)
+      : rawTargetAgent;
+    const assignedSalesAgentId = extractedAgentId || req.userId;
+
+    if (!mongoose.Types.ObjectId.isValid(assignedSalesAgentId)) {
+      await abortSafely();
+      return res.status(400).json({ message: 'Invalid Assigned Sales Agent selected' });
+    }
+
+    const leadQuery = Lead.findById(leadId).populate('primaryContact');
+    const lead = useTransaction ? await leadQuery.session(session) : await leadQuery;
     if (!lead) {
-      await session.abortTransaction();
-      session.endSession();
+      await abortSafely();
       return res.status(404).json({ message: 'Lead not found' });
     }
 
@@ -46,40 +94,48 @@ exports.createDemo = async (req, res, next) => {
     const isOwner = lead.currentOwner?.toString() === req.userId;
     const isAgent = req.userRole === 'AGENT' || req.user?.role?.toUpperCase() === 'AGENT';
     if (!isAdmin && !isOwner && !isAgent) {
-      await session.abortTransaction();
-      session.endSession();
+      await abortSafely();
       return res.status(403).json({ message: 'Forbidden: You do not have permission to schedule demos for this lead' });
     }
 
-    const assignedSalesAgentId = targetSalesAgent || salesAgentId || req.userId;
     let salesAgentName = req.user?.fullName || req.user?.username || 'Sales Agent';
     if (assignedSalesAgentId.toString() !== req.userId.toString()) {
-      const agentUser = await User.findById(assignedSalesAgentId).session(session);
-      if (agentUser) {
-        salesAgentName = agentUser.fullName || agentUser.username || 'Sales Agent';
+      const agentQuery = User.findById(assignedSalesAgentId);
+      const agentUser = useTransaction ? await agentQuery.session(session) : await agentQuery;
+      if (!agentUser) {
+        await abortSafely();
+        return res.status(404).json({ message: 'Assigned Sales Agent not found' });
       }
+      salesAgentName = agentUser.fullName || agentUser.username || 'Sales Agent';
     }
 
     const assignedByName = req.user?.fullName || req.user?.username || 'Calling Agent';
-    const demoDateVal = new Date(demoDate);
     const demoStatus = 'Planned';
     const demoRemarks = (remarks || '').trim();
 
-    // Resolve hospital Google Maps location (verified coords > complete address > unavailable)
+    // Resolve hospital Google Maps location (valid user-provided URL > verified coords > complete address > unavailable)
+    const validBodyMapsUrl =
+      typeof bodyMapsUrl === 'string' && /^https?:\/\//i.test(bodyMapsUrl.trim())
+        ? bodyMapsUrl.trim()
+        : null;
     const mapLocation = resolveHospitalMapsLocation(lead);
-    const googleMapsUrl = mapLocation.isAvailable ? mapLocation.url : null;
+    const googleMapsUrl = validBodyMapsUrl || (mapLocation.isAvailable ? mapLocation.url : null);
 
-    const createdDemos = await Demo.create([{
+    const demoPayload = {
       lead: leadId,
       salesAgent: assignedSalesAgentId,
       assignedBy: req.userId,
       updatedBy: req.userId,
       demoDate: demoDateVal,
-      demoTime: demoTime.trim(),
+      demoTime: String(demoTime).trim(),
       status: demoStatus,
       remarks: demoRemarks,
       googleMapsUrl,
-    }], { session });
+    };
+
+    const createdDemos = useTransaction
+      ? await Demo.create([demoPayload], { session })
+      : [await Demo.create(demoPayload)];
 
     const demoDoc = createdDemos[0];
 
@@ -87,7 +143,7 @@ exports.createDemo = async (req, res, next) => {
     lead.latestDemo = {
       demoId: demoDoc._id,
       demoDate: demoDateVal,
-      demoTime: demoTime.trim(),
+      demoTime: String(demoTime).trim(),
       status: demoStatus,
       remarks: demoRemarks,
       salesAgent: assignedSalesAgentId,
@@ -102,10 +158,14 @@ exports.createDemo = async (req, res, next) => {
     };
     lead.updatedBy = req.userId;
     lead.updatedByName = assignedByName;
-    await lead.save({ session });
+    if (useTransaction) {
+      await lead.save({ session });
+    } else {
+      await lead.save();
+    }
 
     // Activity log entry
-    await LeadActivity.create([{
+    const activityPayload = {
       lead: leadId,
       action: 'Demo Scheduled',
       performedBy: req.userId,
@@ -113,7 +173,7 @@ exports.createDemo = async (req, res, next) => {
       metadata: {
         demoId: demoDoc._id.toString(),
         demoDate: demoDateVal,
-        demoTime: demoTime.trim(),
+        demoTime: String(demoTime).trim(),
         status: demoStatus,
         remarks: demoRemarks,
         salesAgentId: assignedSalesAgentId.toString(),
@@ -121,9 +181,13 @@ exports.createDemo = async (req, res, next) => {
         assignedByName,
         googleMapsUrl,
       },
-    }], { session });
-
-    await session.commitTransaction();
+    };
+    if (useTransaction) {
+      await LeadActivity.create([activityPayload], { session });
+      await session.commitTransaction();
+    } else {
+      await LeadActivity.create(activityPayload);
+    }
     session.endSession();
 
     const populated = await Demo.findById(demoDoc._id)
@@ -135,7 +199,7 @@ exports.createDemo = async (req, res, next) => {
       hospitalName: lead.organizationName,
       address: lead.address,
       demoDate: demoDateVal,
-      demoTime: demoTime.trim(),
+      demoTime: String(demoTime).trim(),
       salesAgentName,
       contactPerson: lead.primaryContact?.name,
       contactPhone: lead.primaryContact?.phone,
@@ -147,8 +211,7 @@ exports.createDemo = async (req, res, next) => {
 
     res.status(201).json({ demo: populated, latestDemo: lead.latestDemo, googleMapsUrl, whatsAppMessage });
   } catch (err) {
-    await session.abortTransaction();
-    session.endSession();
+    await abortSafely();
     next(err);
   }
 };

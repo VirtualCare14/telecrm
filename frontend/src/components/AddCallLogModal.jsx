@@ -27,7 +27,7 @@ import {
   combineDateAndTime,
 } from '../utils/dateHelpers';
 import { CALL_DISPOSITIONS, SOFTWARE_OPTIONS } from '../utils/constants';
-import { createCallLog, getLeadContacts } from '../services/leadsService';
+import { createCallLog, getLeadContacts, getLead } from '../services/leadsService';
 
 /**
  * Reusable AddCallLogModal
@@ -35,8 +35,9 @@ import { createCallLog, getLeadContacts } from '../services/leadsService';
  * Props:
  * - open: boolean
  * - onClose: () => void (handles cancellation/close)
- * - lead: { _id, organizationName, leadNumber, customLeadId, leadTemperature, existingSoftwareUsed, softwareName, primaryContact }
+ * - lead: lead object or wrapped lead
  * - initialContacts: optional array of contacts
+ * - prefill: optional initial form values { disposition, followUpDate, followUpTime, remark, leadTemperature }
  * - onSuccess: (callLog, lead) => void
  */
 export default function AddCallLogModal({
@@ -44,12 +45,30 @@ export default function AddCallLogModal({
   onClose,
   lead,
   initialContacts = null,
+  prefill = null,
   onSuccess,
 }) {
+  const actualLead = (lead && lead.lead && typeof lead.lead === 'object') ? lead.lead : lead;
+  const targetLeadId = actualLead?._id || actualLead?.id || (typeof actualLead === 'string' ? actualLead : null);
+
+  const [fetchedLead, setFetchedLead] = useState(null);
   const [contacts, setContacts] = useState(initialContacts || []);
   const [loadingContacts, setLoadingContacts] = useState(false);
   const [savingCall, setSavingCall] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState(false);
   const [callError, setCallError] = useState(null);
+
+  const currentLead = fetchedLead || actualLead;
+
+  // Fetch lead data if only ID was passed or missing organizationName
+  useEffect(() => {
+    if (!open || !targetLeadId) return;
+    if (!actualLead?.organizationName) {
+      getLead(targetLeadId)
+        .then((l) => setFetchedLead(l))
+        .catch(() => {});
+    }
+  }, [open, targetLeadId, actualLead?.organizationName]);
 
   const [callData, setCallData] = useState({
     calledContactId: '',
@@ -68,56 +87,61 @@ export default function AddCallLogModal({
 
   // Reset form and load contacts when modal opens or lead changes
   useEffect(() => {
-    if (!open || !lead?._id) return;
+    if (!open || !targetLeadId) return;
 
     setCallError(null);
     setSavingCall(false);
+    setSaveSuccess(false);
 
     const initTime = formatTimeTo24H(new Date());
     const initDate = formatDateToYYYYMMDD(new Date());
 
+    const defaultContact = currentLead?.primaryContact || (initialContacts && initialContacts.length > 0 ? initialContacts[0] : null);
+    const defaultContactName = defaultContact?.name || currentLead?.contactPersonName || currentLead?.organizationName || '';
+    const defaultContactPhone = defaultContact?.phone || currentLead?.phone || '';
+
     setCallData({
-      calledContactId: lead.primaryContact?._id || '',
-      calledContactName: lead.primaryContact?.name || '',
-      calledContactPhone: lead.primaryContact?.phone || '',
+      calledContactId: defaultContact?._id || '',
+      calledContactName: defaultContactName,
+      calledContactPhone: defaultContactPhone,
       callDate: initDate,
       callTime: initTime,
-      leadTemperature: lead.leadTemperature || '',
-      disposition: '',
-      remark: '',
-      followUpDate: '',
-      followUpTime: '10:00',
-      existingSoftwareUsed: lead.existingSoftwareUsed || '',
-      softwareName: lead.softwareName || '',
+      leadTemperature: prefill?.leadTemperature || currentLead?.leadTemperature || '',
+      disposition: prefill?.disposition || '',
+      remark: prefill?.remark || '',
+      followUpDate: prefill?.followUpDate || '',
+      followUpTime: prefill?.followUpTime || '10:00',
+      existingSoftwareUsed: currentLead?.existingSoftwareUsed || '',
+      softwareName: currentLead?.softwareName || '',
     });
 
     if (initialContacts && Array.isArray(initialContacts) && initialContacts.length > 0) {
       setContacts(initialContacts);
-      if (!lead.primaryContact?._id) {
+      if (!defaultContact?._id) {
         const prim = initialContacts.find((c) => c.isPrimary) || initialContacts[0];
         if (prim) {
           setCallData((p) => ({
             ...p,
             calledContactId: prim._id,
             calledContactName: prim.name,
-            calledContactPhone: prim.phone || '',
+            calledContactPhone: prim.phone || p.calledContactPhone,
           }));
         }
       }
     } else {
       // Fetch fresh contacts for this lead
       setLoadingContacts(true);
-      getLeadContacts(lead._id)
+      getLeadContacts(targetLeadId)
         .then((fetched) => {
           const list = fetched || [];
           setContacts(list);
           const prim = list.find((c) => c.isPrimary) || list[0];
-          if (prim && !callData.calledContactId) {
+          if (prim) {
             setCallData((p) => ({
               ...p,
               calledContactId: prim._id,
               calledContactName: prim.name,
-              calledContactPhone: prim.phone || '',
+              calledContactPhone: prim.phone || p.calledContactPhone,
             }));
           }
         })
@@ -128,16 +152,11 @@ export default function AddCallLogModal({
           setLoadingContacts(false);
         });
     }
-  }, [open, lead?._id]);
+  }, [open, targetLeadId, currentLead?.organizationName, prefill]);
 
   const handleSave = async () => {
     setCallError(null);
 
-    const hasContact = Boolean(callData.calledContactId || callData.calledContactName?.trim());
-    if (!hasContact) {
-      setCallError('Please select an existing contact or enter a contact person name');
-      return;
-    }
     if (!callData.callDate) {
       setCallError('Call Date is required');
       return;
@@ -147,11 +166,11 @@ export default function AddCallLogModal({
       return;
     }
     if (!callData.disposition) {
-      setCallError('Disposition is required');
+      setCallError('Please select a Call Disposition');
       return;
     }
     if (!callData.remark?.trim()) {
-      setCallError('Call Remark is required');
+      setCallError('Please enter Call Remarks');
       return;
     }
     if (callData.followUpDate) {
@@ -161,6 +180,14 @@ export default function AddCallLogModal({
         return;
       }
     }
+
+    const resolvedContactName = (
+      callData.calledContactName?.trim() ||
+      currentLead?.primaryContact?.name ||
+      currentLead?.contactPersonName ||
+      currentLead?.organizationName ||
+      'Primary Contact'
+    );
 
     setSavingCall(true);
     try {
@@ -172,8 +199,8 @@ export default function AddCallLogModal({
 
       const payload = {
         calledContactId: callData.calledContactId || undefined,
-        calledContactName: callData.calledContactName?.trim() || undefined,
-        calledContactPhone: callData.calledContactPhone?.trim() || undefined,
+        calledContactName: resolvedContactName,
+        calledContactPhone: callData.calledContactPhone?.trim() || currentLead?.phone || undefined,
         calledAt,
         leadTemperature: callData.leadTemperature || undefined,
         disposition: callData.disposition,
@@ -183,34 +210,40 @@ export default function AddCallLogModal({
         softwareName: callData.softwareName?.trim() || undefined,
       };
 
-      const res = await createCallLog(lead._id, payload);
+      const res = await createCallLog(targetLeadId, payload);
 
-      // Notify global app listeners to refresh dashboards and drawers
+      setSaveSuccess(true);
+
+      // Notify global app listeners to refresh dashboards, drawers, and lists
       window.dispatchEvent(
         new CustomEvent('telecrm:lead-updated', {
-          detail: { leadId: lead._id },
+          detail: { leadId: targetLeadId, callLog: res },
         })
       );
 
-      if (onSuccess) {
-        onSuccess(res, lead);
-      }
+      setTimeout(() => {
+        if (onSuccess) {
+          onSuccess(res, currentLead);
+        }
+        if (onClose) {
+          onClose();
+        }
+      }, 500);
     } catch (err) {
-      setCallError(err.response?.data?.message || 'Unable to save call log');
-    } finally {
+      setCallError(err.response?.data?.message || err.message || 'Unable to save call log');
       setSavingCall(false);
     }
   };
 
-  if (!open || !lead) return null;
+  if (!open || !targetLeadId) return null;
 
-  const leadOrg = lead.organizationName || 'Hospital';
-  const leadNum = lead.leadNumber || lead.customLeadId || '';
+  const leadOrg = currentLead?.organizationName || 'Hospital';
+  const leadNum = currentLead?.leadNumber || currentLead?.customLeadId || '';
 
   return (
     <Dialog
       open={open}
-      onClose={() => !savingCall && onClose && onClose()}
+      onClose={() => !savingCall && !saveSuccess && onClose && onClose()}
       maxWidth="sm"
       fullWidth
       PaperProps={{
@@ -266,8 +299,8 @@ export default function AddCallLogModal({
         </Box>
         <IconButton
           sx={{ ml: 'auto', color: 'text.secondary' }}
-          onClick={() => !savingCall && onClose && onClose()}
-          disabled={savingCall}
+          onClick={() => !savingCall && !saveSuccess && onClose && onClose()}
+          disabled={savingCall || saveSuccess}
           aria-label="Close call log modal"
         >
           <Close />
@@ -275,6 +308,12 @@ export default function AddCallLogModal({
       </DialogTitle>
 
       <DialogContent sx={{ pt: 2.5 }}>
+        {saveSuccess && (
+          <Alert severity="success" icon={<CheckCircle fontSize="inherit" />} sx={{ mb: 2, borderRadius: 2 }}>
+            Call log recorded successfully! Updating records...
+          </Alert>
+        )}
+
         {callError && (
           <Alert severity="error" sx={{ mb: 2, borderRadius: 2 }}>
             {callError}
@@ -374,7 +413,7 @@ export default function AddCallLogModal({
                     !callData.calledContactId && callData.calledContactName
                       ? 'New contact name (will be automatically saved for this hospital)'
                       : contacts.length === 0
-                      ? 'No saved contacts. Type contact person name above.'
+                      ? 'Type contact person name above'
                       : 'Select existing contact or type a new name'
                   }
                   sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
@@ -417,7 +456,7 @@ export default function AddCallLogModal({
                 onChange={(e) =>
                   setCallData((p) => ({ ...p, calledContactPhone: e.target.value }))
                 }
-                helperText="Will be saved with the new contact person"
+                helperText="Will be saved with the contact person"
                 sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
               />
             </Grid>
@@ -483,7 +522,7 @@ export default function AddCallLogModal({
                 sx={{ borderRadius: 2 }}
               >
                 <MenuItem value="">
-                  <em>No change ({lead.leadTemperature || 'Unclassified'})</em>
+                  <em>No change ({currentLead?.leadTemperature || 'Unclassified'})</em>
                 </MenuItem>
                 <MenuItem value="Hot">🔥 Hot</MenuItem>
                 <MenuItem value="Warm">🟠 Warm</MenuItem>
@@ -578,8 +617,8 @@ export default function AddCallLogModal({
 
       <DialogActions sx={{ p: 2, borderTop: '1px solid', borderColor: 'divider', gap: 1 }}>
         <Button
-          onClick={() => !savingCall && onClose && onClose()}
-          disabled={savingCall}
+          onClick={() => !savingCall && !saveSuccess && onClose && onClose()}
+          disabled={savingCall || saveSuccess}
           sx={{ borderRadius: 2, textTransform: 'none', color: 'text.secondary' }}
         >
           Cancel
@@ -587,10 +626,12 @@ export default function AddCallLogModal({
         <Button
           variant="contained"
           onClick={handleSave}
-          disabled={savingCall}
+          disabled={savingCall || saveSuccess}
           startIcon={
             savingCall ? (
               <CircularProgress size={18} color="inherit" />
+            ) : saveSuccess ? (
+              <CheckCircle sx={{ fontSize: 18 }} />
             ) : (
               <Phone sx={{ fontSize: 18 }} />
             )
@@ -599,16 +640,20 @@ export default function AddCallLogModal({
             borderRadius: 2,
             textTransform: 'none',
             fontWeight: 700,
-            bgcolor: '#ea580c',
+            bgcolor: saveSuccess ? '#16a34a' : '#ea580c',
             color: '#ffffff',
             px: 2.5,
-            '&:hover': { bgcolor: '#c2410c' },
+            boxShadow: saveSuccess ? '0 4px 14px rgba(22, 163, 74, 0.3)' : '0 4px 14px rgba(234, 88, 12, 0.28)',
+            '&:hover': { bgcolor: saveSuccess ? '#15803d' : '#c2410c' },
+            '&.Mui-disabled': {
+              bgcolor: saveSuccess ? '#16a34a' : undefined,
+              color: saveSuccess ? '#ffffff' : undefined,
+            },
           }}
         >
-          {savingCall ? 'Saving Call...' : 'Save Call Log'}
+          {savingCall ? 'Saving Call...' : saveSuccess ? 'Saved!' : 'Save Call Log'}
         </Button>
       </DialogActions>
     </Dialog>
   );
 }
-

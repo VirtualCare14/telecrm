@@ -13,7 +13,7 @@ import {
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
-import { formatDateTime } from '../utils/dateHelpers';
+import { formatDateTime, formatDateToYYYYMMDD } from '../utils/dateHelpers';
 import { getLeadActionMenuItems } from '../utils/leadActionHelper';
 import { deleteLead } from '../services/leadsService';
 import { classifyLead } from '../utils/leadScoring';
@@ -22,7 +22,7 @@ import LeadActionModal from './LeadActionModal';
 
 export default function LeadTable({ leads, loading, onLeadDeleted, onDeleteLead, onLeadUpdated }) {
   const navigate = useNavigate();
-  const { openHospitalDetail } = useHospitalDetail();
+  const { openHospitalDetail, openCallLog } = useHospitalDetail();
   const user = useAuthStore((s) => s.user);
   const isAdmin = Boolean(
     user?.role?.toUpperCase() === 'ADMIN' ||
@@ -73,6 +73,26 @@ export default function LeadTable({ leads, loading, onLeadDeleted, onDeleteLead,
       }
     } else if (actionKey === 'view_lead') {
       openHospitalDetail(targetLead._id, targetLead);
+    } else if (actionKey === 'log_call' || actionKey === 'call_now') {
+      if (openCallLog) {
+        openCallLog(targetLead);
+      } else {
+        navigate(`/leads/${targetLead._id}?action=${actionKey}`);
+      }
+    } else if (actionKey === 'schedule_followup') {
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      if (openCallLog) {
+        openCallLog(targetLead, {
+          prefill: {
+            disposition: 'Follow-up Required',
+            followUpDate: formatDateToYYYYMMDD(tomorrow),
+            followUpTime: '10:00',
+          },
+        });
+      } else {
+        navigate(`/leads/${targetLead._id}?action=${actionKey}`);
+      }
     } else {
       navigate(`/leads/${targetLead._id}?action=${actionKey}`);
     }

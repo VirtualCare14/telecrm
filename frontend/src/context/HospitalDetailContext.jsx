@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useCallback } from 'react';
 import HospitalDetailDrawer from '../components/HospitalDetailDrawer';
+import AddCallLogModal from '../components/AddCallLogModal';
 
 const HospitalDetailContext = createContext(null);
 
@@ -7,6 +8,12 @@ export function HospitalDetailProvider({ children }) {
   const [open, setOpen] = useState(false);
   const [leadId, setLeadId] = useState(null);
   const [initialLead, setInitialLead] = useState(null);
+
+  // Global Call Log Modal state
+  const [callLogOpen, setCallLogOpen] = useState(false);
+  const [callLogLead, setCallLogLead] = useState(null);
+  const [callLogContacts, setCallLogContacts] = useState(null);
+  const [callLogPrefill, setCallLogPrefill] = useState(null);
 
   const openHospitalDetail = useCallback((leadOrId, fallbackData = null) => {
     if (!leadOrId) return;
@@ -32,6 +39,33 @@ export function HospitalDetailProvider({ children }) {
     }, 300);
   }, []);
 
+  const openCallLog = useCallback((leadOrId, options = {}) => {
+    if (!leadOrId) return;
+
+    // 1. Cleanly close the Hospital Details Drawer
+    setOpen(false);
+
+    // 2. Resolve lead object
+    let leadObj = null;
+    if (typeof leadOrId === 'object' && leadOrId !== null) {
+      leadObj = leadOrId.lead && typeof leadOrId.lead === 'object' ? leadOrId.lead : leadOrId;
+    } else if (typeof leadOrId === 'string') {
+      leadObj = { _id: leadOrId };
+    }
+
+    setCallLogLead(leadObj);
+    setCallLogContacts(options.contacts || null);
+    setCallLogPrefill(options.prefill || null);
+    setCallLogOpen(true);
+  }, []);
+
+  const closeCallLog = useCallback(() => {
+    setCallLogOpen(false);
+    setCallLogLead(null);
+    setCallLogContacts(null);
+    setCallLogPrefill(null);
+  }, []);
+
   const handleLeadUpdated = useCallback((updatedLead) => {
     // Notify all dashboards, lists, and tables across the application to refresh
     window.dispatchEvent(
@@ -42,7 +76,14 @@ export function HospitalDetailProvider({ children }) {
   }, [leadId]);
 
   return (
-    <HospitalDetailContext.Provider value={{ openHospitalDetail, closeHospitalDetail }}>
+    <HospitalDetailContext.Provider
+      value={{
+        openHospitalDetail,
+        closeHospitalDetail,
+        openCallLog,
+        closeCallLog,
+      }}
+    >
       {children}
       <HospitalDetailDrawer
         open={open}
@@ -50,7 +91,21 @@ export function HospitalDetailProvider({ children }) {
         initialLead={initialLead}
         onClose={closeHospitalDetail}
         onLeadUpdated={handleLeadUpdated}
+        onOpenCallLog={openCallLog}
       />
+      {callLogOpen && callLogLead && (
+        <AddCallLogModal
+          open={callLogOpen}
+          lead={callLogLead}
+          initialContacts={callLogContacts}
+          prefill={callLogPrefill}
+          onClose={closeCallLog}
+          onSuccess={(callLog, updatedLead) => {
+            closeCallLog();
+            handleLeadUpdated(updatedLead || callLogLead);
+          }}
+        />
+      )}
     </HospitalDetailContext.Provider>
   );
 }

@@ -116,7 +116,10 @@ import {
 import {
   normalizeWhatsAppPhone,
   generateSalesAgentTemplate,
+  generateDemoWhatsAppMessage,
+  generateCustomerDemoInvitationMessage,
   createWhatsAppUrl,
+  openWhatsAppChat,
   resolveHospitalMapsLink,
 } from '../utils/whatsappHelper';
 import {
@@ -220,6 +223,7 @@ export default function HospitalDetailDrawer({
   initialLead = null,
   onClose,
   onLeadUpdated,
+  onOpenCallLog,
 }) {
   const navigate = useNavigate();
   const currentUser = useAuthStore((s) => s.user);
@@ -452,6 +456,15 @@ export default function HospitalDetailDrawer({
   const [demoRemarks, setDemoRemarks] = useState('');
   const [demoGoogleMapsUrl, setDemoGoogleMapsUrl] = useState('');
   const [savingDemo, setSavingDemo] = useState(false);
+  const [demoError, setDemoError] = useState(null);
+  const [scheduledDemoResult, setScheduledDemoResult] = useState(null);
+  const [demoShareRecipientMode, setDemoShareRecipientMode] = useState('contact'); // 'contact' | 'hospital' | 'agent' | 'manual'
+  const [demoShareContactId, setDemoShareContactId] = useState('');
+  const [demoShareAgentId, setDemoShareAgentId] = useState('');
+  const [demoShareManualPhone, setDemoShareManualPhone] = useState('');
+  const [demoShareMessage, setDemoShareMessage] = useState('');
+  const [demoShareError, setDemoShareError] = useState(null);
+  const [demoLeadSnapshot, setDemoLeadSnapshot] = useState(null);
 
   const [walkInDialogOpen, setWalkInDialogOpen] = useState(false);
   const [walkInDate, setWalkInDate] = useState('');
@@ -573,6 +586,21 @@ export default function HospitalDetailDrawer({
     }
   }, [open, leadId, initialLead, fetchLeadDetails]);
 
+  // Listen for global lead updates (e.g., from AddCallLogModal or transfer)
+  useEffect(() => {
+    if (!open || !leadId) return;
+    const handleRemoteLeadUpdated = (e) => {
+      const updatedId = e.detail?.leadId;
+      if (updatedId && String(updatedId) === String(leadId)) {
+        fetchLeadDetails(false);
+      }
+    };
+    window.addEventListener('telecrm:lead-updated', handleRemoteLeadUpdated);
+    return () => {
+      window.removeEventListener('telecrm:lead-updated', handleRemoteLeadUpdated);
+    };
+  }, [open, leadId, fetchLeadDetails]);
+
   // Display object: merges real lead or initialLead
   const currentLead = lead || initialLead;
 
@@ -688,6 +716,11 @@ export default function HospitalDetailDrawer({
 
   // 1. Log Call (Exact matching Add Call Log Modal)
   const handleOpenCallDialog = () => {
+    const leadToLog = currentLead || { _id: leadId };
+    if (onOpenCallLog) {
+      onOpenCallLog(leadToLog, { contacts });
+      return;
+    }
     setCallError(null);
     const prim = primaryContact || contacts[0];
     const followUpSplit = currentLead?.nextFollowUpAt
@@ -801,42 +834,299 @@ export default function HospitalDetailDrawer({
     }
   };
 
+  // Helper: Build appropriate WhatsApp message for selected recipient mode
+  const buildDemoShareMessage = (mode, agentId, demoItem, leadObj) => {
+    const targetLead = leadObj || demoLeadSnapshot || currentLead;
+    const dDate = demoItem?.demoDate || demoDate;
+    const dTime = demoItem?.demoTime || demoTime;
+    const dRemarks = demoItem?.remarks !== undefined ? demoItem.remarks : demoRemarks;
+    const dMaps = demoItem?.googleMapsUrl || '';
+
+    if (mode === 'agent') {
+      const agentObj = activeAgents.find((a) => a._id === agentId);
+      const agentName = agentObj?.fullName || agentObj?.username || 'Sales Agent';
+      return generateDemoWhatsAppMessage({
+        hospitalName: targetLead?.organizationName,
+        address: targetLead?.address,
+        demoDate: dDate,
+        demoTime: dTime,
+        salesAgentName: agentName,
+        contactPerson: targetLead?.primaryContact?.name || contactName,
+        contactPhone: targetLead?.primaryContact?.phone || contactPhone,
+        remarks: dRemarks,
+        googleMapsUrl: dMaps,
+        lead: targetLead,
+      });
+    }
+
+    return generateCustomerDemoInvitationMessage({
+      hospitalName: targetLead?.organizationName,
+      demoDate: dDate,
+      demoTime: dTime,
+      googleMapsUrl: dMaps,
+      remarks: dRemarks,
+      lead: targetLead,
+    });
+  };
+
+  // Helper: Initialize recipient state from lead/contacts
+  const initDemoShareRecipient = (leadObj) => {
+    const availableContacts = contacts.length > 0 ? contacts : (leadObj?.contacts || []);
+    const prim = availableContacts.find((c) => c.isPrimary) || leadObj?.primaryContact || availableContacts[0];
+    const hospitalPhone = leadObj?.phone || leadObj?.contactPhone || contactPhone || '';
+
+    setDemoShareError(null);
+    setDemoShareManualPhone('');
+    setDemoShareAgentId('');
+    if (prim && prim._id) {
+      setDemoShareRecipientMode('contact');
+      setDemoShareContactId(prim._id);
+    } else if (hospitalPhone) {
+      setDemoShareRecipientMode('hospital');
+      setDemoShareContactId('');
+    } else {
+      setDemoShareRecipientMode('manual');
+      setDemoShareContactId('');
+    }
+  };
+
+  // Helper: Resolve currently selected recipient (never falls back to hospital default if manual or agent mode is active)
+  const resolveSelectedDemoRecipient = () => {
+    const targetLead = demoLeadSnapshot || currentLead;
+    const availableContacts = contacts.length > 0 ? contacts : (targetLead?.contacts || []);
+    const hospitalPhone = targetLead?.phone || targetLead?.contactPhone || contactPhone || '';
+
+    if (demoShareRecipientMode === 'manual') {
+      return {
+        name: 'Manual WhatsApp Number',
+        phone: demoShareManualPhone,
+        isManual: true,
+        isAgent: false,
+      };
+    }
+
+    if (demoShareRecipientMode === 'agent') {
+      const agentObj = activeAgents.find((a) => a._id === demoShareAgentId);
+      const safePhone = agentObj?.phone && !String(agentObj.phone).includes('@') ? agentObj.phone : '';
+      return {
+        name: agentObj ? `${agentObj.fullName || agentObj.username} (${agentObj.agentRole || 'Agent'})` : 'Sales Agent',
+        phone: safePhone,
+        isManual: false,
+        isAgent: true,
+      };
+    }
+
+    if (demoShareRecipientMode === 'hospital') {
+      return {
+        name: targetLead?.organizationName ? `${targetLead.organizationName} (Primary)` : 'Primary Hospital Number',
+        phone: hospitalPhone,
+        isManual: false,
+        isAgent: false,
+      };
+    }
+
+    const selectedContact =
+      availableContacts.find((c) => c._id === demoShareContactId) ||
+      targetLead?.primaryContact ||
+      primaryContact ||
+      availableContacts[0];
+
+    if (selectedContact) {
+      return {
+        name: selectedContact.name || 'Contact Person',
+        phone: selectedContact.phone || '',
+        isManual: false,
+        isAgent: false,
+      };
+    }
+
+    return {
+      name: targetLead?.organizationName || 'Hospital',
+      phone: hospitalPhone,
+      isManual: false,
+      isAgent: false,
+    };
+  };
+
   // 4. Schedule Demo
   const handleOpenDemoDialog = () => {
+    const leadSnapshot = currentLead
+      ? {
+          ...currentLead,
+          _id: currentLead._id || leadId,
+          contacts: [...contacts],
+          primaryContact: primaryContact || currentLead.primaryContact || null,
+          contactPhone: contactPhone || currentLead.phone || '',
+        }
+      : leadId
+      ? { _id: leadId, contacts: [...contacts] }
+      : null;
+
+    setDemoLeadSnapshot(leadSnapshot);
+
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
     setDemoDate(formatDateToYYYYMMDD(tomorrow));
     setDemoTime('11:00');
-    // Preselect current sales agent or first sales agent
+    // Preselect current sales agent (unwrap if populated object) or first sales agent
     const salesAgents = activeAgents.filter(
       (a) => a.agentRole && a.agentRole.toLowerCase().includes('sales')
     );
-    setDemoSalesAgent(currentLead?.latestDemo?.salesAgent || salesAgents[0]?._id || '');
+    const rawAgent = leadSnapshot?.latestDemo?.salesAgent;
+    const existingAgentId = rawAgent && typeof rawAgent === 'object' ? (rawAgent._id || rawAgent.id) : rawAgent;
+    setDemoSalesAgent(existingAgentId || salesAgents[0]?._id || activeAgents[0]?._id || currentUser?._id || '');
     setDemoRemarks('');
-    setDemoGoogleMapsUrl(resolveHospitalMapsLink(currentLead) || '');
+    const mapsRes = resolveHospitalMapsLink(leadSnapshot);
+    setDemoGoogleMapsUrl(mapsRes?.isAvailable && mapsRes.url ? mapsRes.url : '');
+    setDemoError(null);
+    setScheduledDemoResult(null);
+    initDemoShareRecipient(leadSnapshot);
+    setDemoDialogOpen(true);
+  };
+
+  // Open WhatsApp Share step directly for an existing Demo from Demo History
+  const handleOpenShareDemoModal = (demoItem) => {
+    const leadSnapshot = currentLead
+      ? {
+          ...currentLead,
+          _id: currentLead._id || leadId,
+          contacts: [...contacts],
+          primaryContact: primaryContact || currentLead.primaryContact || null,
+          contactPhone: contactPhone || currentLead.phone || '',
+        }
+      : leadId
+      ? { _id: leadId, contacts: [...contacts] }
+      : null;
+
+    setDemoLeadSnapshot(leadSnapshot);
+    setDemoError(null);
+    initDemoShareRecipient(leadSnapshot);
+
+    const mapsRes = resolveHospitalMapsLink(leadSnapshot);
+    const resolvedMaps =
+      (typeof demoItem?.googleMapsUrl === 'string' && /^https?:\/\//i.test(demoItem.googleMapsUrl)
+        ? demoItem.googleMapsUrl
+        : '') || (mapsRes?.isAvailable && mapsRes.url ? mapsRes.url : '');
+
+    const resultObj = {
+      demo: demoItem,
+      demoDate: demoItem?.demoDate,
+      demoTime: demoItem?.demoTime,
+      remarks: demoItem?.remarks || '',
+      googleMapsUrl: resolvedMaps,
+    };
+    setScheduledDemoResult(resultObj);
+    setDemoShareMessage(buildDemoShareMessage('contact', '', resultObj, leadSnapshot));
     setDemoDialogOpen(true);
   };
 
   const handleSaveDemo = async () => {
-    if (!demoDate || !demoSalesAgent) {
-      alert('Please select Demo Date and Sales Agent.');
+    if (savingDemo) return;
+    setDemoError(null);
+
+    const targetLead = demoLeadSnapshot || currentLead;
+    const targetLeadId = targetLead?._id || leadId;
+
+    if (!targetLeadId) {
+      setDemoError('Lead context is missing. Please reopen the hospital details.');
       return;
     }
+    if (!demoSalesAgent) {
+      setDemoError('Please select an Assigned Sales Agent.');
+      return;
+    }
+    if (!demoDate || !/^\d{4}-\d{2}-\d{2}/.test(String(demoDate))) {
+      setDemoError('Please select a valid Demo Date.');
+      return;
+    }
+    if (!demoTime || !String(demoTime).trim()) {
+      setDemoError('Please enter a Demo Time.');
+      return;
+    }
+
+    const trimmedMaps = typeof demoGoogleMapsUrl === 'string' ? demoGoogleMapsUrl.trim() : '';
+    if (trimmedMaps && (!/^https?:\/\//i.test(trimmedMaps) || trimmedMaps.includes('[object'))) {
+      setDemoError('Please enter a valid Google Maps URL starting with http:// or https://, or leave it blank.');
+      return;
+    }
+
     setSavingDemo(true);
     try {
-      await createDemo(currentLead._id, {
+      const res = await createDemo(targetLeadId, {
         demoDate,
-        demoTime,
+        demoTime: String(demoTime).trim(),
         salesAgent: demoSalesAgent,
-        remarks: demoRemarks,
-        googleMapsUrl: demoGoogleMapsUrl,
+        remarks: (demoRemarks || '').trim(),
+        googleMapsUrl: trimmedMaps || undefined,
       });
-      setDemoDialogOpen(false);
+
+      const savedDemo = res?.demo || res?.data?.demo || {};
+      const resolvedMaps =
+        (typeof res?.googleMapsUrl === 'string' && /^https?:\/\//i.test(res.googleMapsUrl) ? res.googleMapsUrl : '') ||
+        trimmedMaps;
+
+      const resultObj = {
+        demo: savedDemo,
+        demoDate: savedDemo.demoDate || demoDate,
+        demoTime: savedDemo.demoTime || String(demoTime).trim(),
+        remarks: savedDemo.remarks ?? (demoRemarks || '').trim(),
+        googleMapsUrl: resolvedMaps,
+      };
+      setScheduledDemoResult(resultObj);
+      setDemoShareMessage(buildDemoShareMessage(demoShareRecipientMode, demoShareAgentId, resultObj, targetLead));
+
       notifyUpdated();
+      window.dispatchEvent(
+        new CustomEvent('telecrm:lead-updated', {
+          detail: { leadId: targetLeadId, lead: targetLead },
+        })
+      );
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to schedule demo');
+      const backendErr =
+        err.response?.data?.errors?.[0]?.msg ||
+        err.response?.data?.message ||
+        'Failed to schedule demo';
+      setDemoError(backendErr);
     } finally {
       setSavingDemo(false);
+    }
+  };
+
+  const handleShareDemoWhatsApp = async (demoItem) => {
+    setDemoShareError(null);
+    const targetLead = demoLeadSnapshot || currentLead;
+    const targetLeadId = targetLead?._id || leadId;
+    const recipient = resolveSelectedDemoRecipient();
+
+    const norm = normalizeWhatsAppPhone(recipient.phone);
+    if (!norm.isValid) {
+      setDemoShareError(
+        norm.error || 'Please enter or select a valid WhatsApp phone number (at least 10 digits).'
+      );
+      return;
+    }
+
+    const message =
+      (demoShareMessage && demoShareMessage.trim()) ||
+      buildDemoShareMessage(demoShareRecipientMode, demoShareAgentId, demoItem, targetLead);
+
+    const urlRes = openWhatsAppChat(norm.normalized, message);
+    if (!urlRes.success) {
+      setDemoShareError(urlRes.error || 'Unable to open WhatsApp with this phone number.');
+      return;
+    }
+
+    if (targetLeadId) {
+      try {
+        await sendWhatsAppActivity(targetLeadId, {
+          phone: norm.normalized,
+          message,
+          recipientType: recipient.isAgent ? 'sales_agent' : 'contact',
+        });
+        notifyUpdated();
+      } catch (_) {
+        // WhatsApp tab opened cleanly; non-blocking activity log error
+      }
     }
   };
 
@@ -1018,10 +1308,11 @@ export default function HospitalDetailDrawer({
 
   // 11. WhatsApp
   const handleOpenWhatsAppDialog = (target = 'contact') => {
-    setWhatsAppRecipientType(target);
-    if (target === 'contact') {
+    const resolvedTarget = target === 'sales_agent' ? 'sales_agent' : 'contact';
+    setWhatsAppRecipientType(resolvedTarget);
+    if (resolvedTarget === 'contact') {
       const norm = normalizeWhatsAppPhone(contactPhone);
-      setWhatsAppRecipientPhone(norm.normalized || contactPhone);
+      setWhatsAppRecipientPhone(norm.normalized || (typeof contactPhone === 'string' ? contactPhone : ''));
       const text = `Hello ${contactName || 'Sir/Madam'},\nGreetings from OrangeVC TeleCRM.\nRegarding ${currentLead?.organizationName || 'your hospital'}...`;
       setWhatsAppMessage(text);
     } else {
@@ -1038,25 +1329,24 @@ export default function HospitalDetailDrawer({
   };
 
   const handleSendWhatsApp = async () => {
-    if (!whatsAppRecipientPhone) {
-      alert('Recipient phone number is required for WhatsApp.');
+    const urlRes = createWhatsAppUrl(whatsAppRecipientPhone, whatsAppMessage);
+    if (!urlRes.success) {
+      alert(urlRes.error || 'Valid recipient phone number is required for WhatsApp.');
       return;
     }
+
     setSendingWhatsApp(true);
     try {
+      openWhatsAppChat(whatsAppRecipientPhone, whatsAppMessage);
       await sendWhatsAppActivity(currentLead._id, {
         phone: whatsAppRecipientPhone,
         message: whatsAppMessage,
         recipientType: whatsAppRecipientType,
       });
-      const url = createWhatsAppUrl(whatsAppRecipientPhone, whatsAppMessage);
-      window.open(url, '_blank', 'noopener,noreferrer');
       setWhatsAppDialogOpen(false);
       notifyUpdated();
     } catch (err) {
-      // If backend fails, still allow opening WhatsApp link
-      const url = createWhatsAppUrl(whatsAppRecipientPhone, whatsAppMessage);
-      window.open(url, '_blank', 'noopener,noreferrer');
+      // WhatsApp tab is already opened cleanly; close modal even if activity log API fails
       setWhatsAppDialogOpen(false);
     } finally {
       setSendingWhatsApp(false);
@@ -1073,7 +1363,8 @@ export default function HospitalDetailDrawer({
   // Maps link
   const mapsLink = useMemo(() => {
     if (!currentLead) return null;
-    return resolveHospitalMapsLink(currentLead);
+    const res = resolveHospitalMapsLink(currentLead);
+    return res?.isAvailable && res.url ? res.url : null;
   }, [currentLead]);
 
   return (
@@ -1081,7 +1372,22 @@ export default function HospitalDetailDrawer({
       <Drawer
         anchor="right"
         open={open}
-        onClose={onClose}
+        onClose={() => {
+          if (
+            demoDialogOpen ||
+            walkInDialogOpen ||
+            rescheduleDialogOpen ||
+            closeDialogOpen ||
+            transferDialogOpen ||
+            editDialogOpen ||
+            contactDialogOpen ||
+            whatsAppDialogOpen ||
+            leadActionOpen
+          ) {
+            return;
+          }
+          if (onClose) onClose();
+        }}
         sx={{
           zIndex: 1400,
           '& .MuiBackdrop-root': {
@@ -2004,7 +2310,7 @@ export default function HospitalDetailDrawer({
                                     <Tooltip title="Send WhatsApp">
                                       <IconButton
                                         size="small"
-                                        onClick={handleOpenWhatsAppDialog}
+                                        onClick={() => handleOpenWhatsAppDialog('contact')}
                                         sx={{ p: 0.5, bgcolor: 'rgba(37, 211, 102, 0.1)', color: '#16a34a' }}
                                       >
                                         <WhatsAppIcon sx={{ fontSize: 14 }} />
@@ -2517,19 +2823,29 @@ export default function HospitalDetailDrawer({
                                 Remarks: "{d.remarks}"
                               </Typography>
                             )}
-                            {d.googleMapsUrl && (
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', mt: 0.5 }}>
+                              {typeof d.googleMapsUrl === 'string' && d.googleMapsUrl.startsWith('http') && (
+                                <Button
+                                  component="a"
+                                  href={d.googleMapsUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  size="small"
+                                  startIcon={<Launch sx={{ fontSize: 12 }} />}
+                                  sx={{ textTransform: 'none', fontSize: 11, p: 0 }}
+                                >
+                                  Open Maps Link
+                                </Button>
+                              )}
                               <Button
-                                component="a"
-                                href={d.googleMapsUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
                                 size="small"
-                                startIcon={<Launch sx={{ fontSize: 12 }} />}
-                                sx={{ textTransform: 'none', fontSize: 11, p: 0 }}
+                                onClick={() => handleOpenShareDemoModal(d)}
+                                startIcon={<WhatsAppIcon sx={{ fontSize: 13 }} />}
+                                sx={{ textTransform: 'none', fontSize: 11, p: 0, color: '#16a34a', fontWeight: 600 }}
                               >
-                                Open Maps Link
+                                Share Demo on WhatsApp
                               </Button>
-                            )}
+                            </Box>
                           </Paper>
                         ))}
                       </Stack>
@@ -2775,6 +3091,7 @@ export default function HospitalDetailDrawer({
       </Drawer>
 
       {/* ===================== EXACT MATCH: ADD CALL LOG DIALOG ===================== */}
+      {!onOpenCallLog && (
       <Dialog
         open={callLogOpen}
         onClose={() => !savingCall && setCallLogOpen(false)}
@@ -3129,6 +3446,7 @@ export default function HospitalDetailDrawer({
           </Button>
         </DialogActions>
       </Dialog>
+      )}
 
       {/* ===================== DIALOG: RESCHEDULE FOLLOW-UP ===================== */}
       <Dialog open={rescheduleDialogOpen} onClose={() => !savingReschedule && setRescheduleDialogOpen(false)} maxWidth="sm" fullWidth>
@@ -3181,77 +3499,258 @@ export default function HospitalDetailDrawer({
       </Dialog>
 
       {/* ===================== DIALOG: SCHEDULE DEMO ===================== */}
-      <Dialog open={demoDialogOpen} onClose={() => !savingDemo && setDemoDialogOpen(false)} maxWidth="sm" fullWidth>
+      <Dialog open={demoDialogOpen} onClose={() => !savingDemo && setDemoDialogOpen(false)} maxWidth="sm" fullWidth sx={{ zIndex: 1500 }}>
         <DialogTitle sx={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 1 }}>
           <LaptopMac sx={{ color: '#6366f1' }} />
-          Schedule Product Demo — {currentLead?.organizationName}
+          Schedule Product Demo — {(demoLeadSnapshot || currentLead)?.organizationName || 'Hospital'}
         </DialogTitle>
         <DialogContent dividers>
-          <Stack spacing={2} sx={{ pt: 1 }}>
-            <FormControl fullWidth size="small">
-              <InputLabel>Assigned Sales Agent</InputLabel>
-              <Select
-                value={demoSalesAgent}
-                label="Assigned Sales Agent"
-                onChange={(e) => setDemoSalesAgent(e.target.value)}
-              >
-                {activeAgents.map((a) => (
-                  <MenuItem key={a._id} value={a._id}>
-                    {a.fullName || a.username} ({a.agentRole || 'Agent'})
+          {demoError && (
+            <Alert severity="error" sx={{ mb: 2, borderRadius: 2 }}>
+              {demoError}
+            </Alert>
+          )}
+
+          {scheduledDemoResult ? (() => {
+            const targetLead = demoLeadSnapshot || currentLead;
+            const availableContacts = (contacts && contacts.length > 0) ? contacts : (targetLead?.contacts || []);
+            const hospitalPhone = targetLead?.phone || targetLead?.contactPhone || contactPhone || '';
+            const sortedAgents = [...(activeAgents || [])].sort((a, b) => {
+              const aIsSales = a.agentRole?.toLowerCase().includes('sales') ? 0 : 1;
+              const bIsSales = b.agentRole?.toLowerCase().includes('sales') ? 0 : 1;
+              return aIsSales - bIsSales;
+            });
+            const selectedRecipient = resolveSelectedDemoRecipient();
+            const recipientNorm = normalizeWhatsAppPhone(selectedRecipient.phone);
+            const selectorValue =
+              demoShareRecipientMode === 'manual'
+                ? 'manual'
+                : demoShareRecipientMode === 'hospital'
+                ? 'hospital'
+                : demoShareRecipientMode === 'agent' && demoShareAgentId
+                ? `agent:${demoShareAgentId}`
+                : demoShareContactId
+                ? `contact:${demoShareContactId}`
+                : 'manual';
+
+            return (
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <Alert severity="success" sx={{ borderRadius: 2 }}>
+                <Typography variant="subtitle2" fontWeight={700}>
+                  Demo Details Ready to Share!
+                </Typography>
+                <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>
+                  <strong>{targetLead?.organizationName}</strong> • {formatDate(scheduledDemoResult.demoDate)} at {scheduledDemoResult.demoTime}
+                </Typography>
+              </Alert>
+
+              {demoShareError && (
+                <Alert severity="error" sx={{ borderRadius: 2 }}>
+                  {demoShareError}
+                </Alert>
+              )}
+
+              <FormControl fullWidth size="small">
+                <InputLabel>WhatsApp Recipient</InputLabel>
+                <Select
+                  value={selectorValue}
+                  label="WhatsApp Recipient"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDemoShareError(null);
+                    if (val === 'manual') {
+                      setDemoShareRecipientMode('manual');
+                      setDemoShareContactId('');
+                      setDemoShareAgentId('');
+                    } else if (val === 'hospital') {
+                      setDemoShareRecipientMode('hospital');
+                      setDemoShareContactId('');
+                      setDemoShareAgentId('');
+                      setDemoShareMessage(buildDemoShareMessage('hospital', '', scheduledDemoResult, targetLead));
+                    } else if (val.startsWith('agent:')) {
+                      const agId = val.replace('agent:', '');
+                      setDemoShareRecipientMode('agent');
+                      setDemoShareAgentId(agId);
+                      setDemoShareContactId('');
+                      setDemoShareMessage(buildDemoShareMessage('agent', agId, scheduledDemoResult, targetLead));
+                    } else if (val.startsWith('contact:')) {
+                      setDemoShareRecipientMode('contact');
+                      setDemoShareContactId(val.replace('contact:', ''));
+                      setDemoShareAgentId('');
+                      setDemoShareMessage(buildDemoShareMessage('contact', '', scheduledDemoResult, targetLead));
+                    }
+                  }}
+                >
+                  {availableContacts.map((c) => (
+                    <MenuItem key={`contact-${c._id}`} value={`contact:${c._id}`}>
+                      {c.name} — {c.phone || 'No phone'} {c.isPrimary ? '★ Primary' : ''}
+                    </MenuItem>
+                  ))}
+                  {hospitalPhone && (
+                    <MenuItem value="hospital">
+                      Primary Hospital Number — {hospitalPhone}
+                    </MenuItem>
+                  )}
+                  {sortedAgents.length > 0 && <Divider />}
+                  {sortedAgents.map((a) => {
+                    const agPhone = a.phone && !String(a.phone).includes('@') ? a.phone : 'No phone';
+                    return (
+                      <MenuItem key={`agent-${a._id}`} value={`agent:${a._id}`}>
+                        👤 {a.fullName || a.username} ({a.agentRole || 'Agent'}) — {agPhone}
+                      </MenuItem>
+                    );
+                  })}
+                  <Divider />
+                  <MenuItem value="manual">
+                    + Enter WhatsApp Number Manually...
                   </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
+                </Select>
+              </FormControl>
 
-            <Grid container spacing={2}>
-              <Grid item xs={6}>
-                <CalendarDatePicker
-                  label="Demo Date"
-                  size="small"
-                  fullWidth
-                  value={demoDate}
-                  onChange={(e) => setDemoDate(e.target.value)}
-                />
-              </Grid>
-              <Grid item xs={6}>
+              {demoShareRecipientMode === 'manual' && (
                 <TextField
-                  label="Demo Time"
-                  type="time"
-                  size="small"
                   fullWidth
-                  InputLabelProps={{ shrink: true }}
-                  value={demoTime}
-                  onChange={(e) => setDemoTime(e.target.value)}
+                  size="small"
+                  label="WhatsApp Phone Number *"
+                  placeholder="+91 98765 43210"
+                  value={demoShareManualPhone}
+                  onChange={(e) => {
+                    setDemoShareManualPhone(e.target.value);
+                    if (demoShareError) setDemoShareError(null);
+                  }}
+                  helperText="Enter 10-digit Indian number or include country code (e.g. +91, spaces, hyphens allowed)."
                 />
+              )}
+
+              <Box
+                sx={{
+                  px: 1.5,
+                  py: 1,
+                  borderRadius: 2,
+                  bgcolor: recipientNorm.isValid ? '#f0fdf4' : '#fef2f2',
+                  border: '1px solid',
+                  borderColor: recipientNorm.isValid ? '#bbf7d0' : '#fecaca',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 1,
+                }}
+              >
+                <Typography variant="caption" sx={{ color: '#334155' }}>
+                  <strong>Selected recipient:</strong> {selectedRecipient.name} •{' '}
+                  {recipientNorm.isValid ? recipientNorm.displayPhone : (selectedRecipient.phone || 'No phone number')}
+                </Typography>
+                <Chip
+                  size="small"
+                  label={recipientNorm.isValid ? 'Valid WhatsApp Number' : 'Invalid / Missing Number'}
+                  color={recipientNorm.isValid ? 'success' : 'error'}
+                  sx={{ height: 20, fontSize: 10, fontWeight: 600 }}
+                />
+              </Box>
+
+              <TextField
+                fullWidth
+                multiline
+                rows={6}
+                size="small"
+                label="WhatsApp Message (Editable)"
+                value={demoShareMessage}
+                onChange={(e) => setDemoShareMessage(e.target.value)}
+                helperText="Auto-prepared based on recipient (Hospital Invitation or Sales Agent Notification). You can customize any text before opening WhatsApp."
+              />
+            </Stack>
+            );
+          })() : (
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <FormControl fullWidth size="small">
+                <InputLabel>Assigned Sales Agent</InputLabel>
+                <Select
+                  value={demoSalesAgent}
+                  label="Assigned Sales Agent"
+                  onChange={(e) => setDemoSalesAgent(e.target.value)}
+                >
+                  {activeAgents.map((a) => (
+                    <MenuItem key={a._id} value={a._id}>
+                      {a.fullName || a.username} ({a.agentRole || 'Agent'})
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+
+              <Grid container spacing={2}>
+                <Grid item xs={6}>
+                  <CalendarDatePicker
+                    label="Demo Date"
+                    size="small"
+                    fullWidth
+                    value={demoDate}
+                    onChange={(e) => setDemoDate(e.target.value)}
+                  />
+                </Grid>
+                <Grid item xs={6}>
+                  <TextField
+                    label="Demo Time"
+                    type="time"
+                    size="small"
+                    fullWidth
+                    InputLabelProps={{ shrink: true }}
+                    value={demoTime}
+                    onChange={(e) => setDemoTime(e.target.value)}
+                  />
+                </Grid>
               </Grid>
-            </Grid>
 
-            <TextField
-              label="Google Maps Location URL (Optional)"
-              size="small"
-              fullWidth
-              value={demoGoogleMapsUrl}
-              onChange={(e) => setDemoGoogleMapsUrl(e.target.value)}
-              placeholder="https://maps.google.com/..."
-            />
+              <TextField
+                label="Google Maps Location URL (Optional)"
+                size="small"
+                fullWidth
+                value={demoGoogleMapsUrl}
+                onChange={(e) => setDemoGoogleMapsUrl(e.target.value)}
+                placeholder="https://www.google.com/maps/search/?api=1&query=..."
+                helperText={
+                  !demoGoogleMapsUrl
+                    ? 'Optional: No verified coordinates or address found for this hospital.'
+                    : 'Auto-populated from hospital location.'
+                }
+              />
 
-            <TextField
-              label="Demo Agenda & Special Instructions"
-              multiline
-              rows={2}
-              fullWidth
-              size="small"
-              value={demoRemarks}
-              onChange={(e) => setDemoRemarks(e.target.value)}
-              placeholder="Doctor preferences, specific modules to showcase, etc."
-            />
-          </Stack>
+              <TextField
+                label="Demo Agenda & Special Instructions"
+                multiline
+                rows={2}
+                fullWidth
+                size="small"
+                value={demoRemarks}
+                onChange={(e) => setDemoRemarks(e.target.value)}
+                placeholder="Doctor preferences, specific modules to showcase, etc."
+              />
+            </Stack>
+          )}
         </DialogContent>
-        <DialogActions sx={{ p: 2 }}>
-          <Button onClick={() => setDemoDialogOpen(false)} disabled={savingDemo}>Cancel</Button>
-          <Button variant="contained" onClick={handleSaveDemo} disabled={savingDemo} sx={{ bgcolor: '#6366f1', '&:hover': { bgcolor: '#4f46e5' } }}>
-            {savingDemo ? <CircularProgress size={20} /> : 'Schedule Demo'}
-          </Button>
+        <DialogActions sx={{ p: 2, gap: 1 }}>
+          {scheduledDemoResult ? (
+            <>
+              <Button
+                variant="contained"
+                onClick={() => handleShareDemoWhatsApp(scheduledDemoResult)}
+                startIcon={<WhatsAppIcon />}
+                sx={{ bgcolor: '#16a34a', '&:hover': { bgcolor: '#15803d' }, textTransform: 'none', fontWeight: 600 }}
+              >
+                Share Demo on WhatsApp
+              </Button>
+              <Button onClick={() => setDemoDialogOpen(false)} sx={{ textTransform: 'none', fontWeight: 600 }}>
+                Done
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button onClick={() => setDemoDialogOpen(false)} disabled={savingDemo}>Cancel</Button>
+              <Button variant="contained" onClick={handleSaveDemo} disabled={savingDemo} sx={{ bgcolor: '#6366f1', '&:hover': { bgcolor: '#4f46e5' } }}>
+                {savingDemo ? <CircularProgress size={20} color="inherit" /> : 'Schedule Demo'}
+              </Button>
+            </>
+          )}
         </DialogActions>
       </Dialog>
 
