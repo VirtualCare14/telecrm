@@ -90,7 +90,7 @@ import { logout } from '../services/authService';
 import { getAgentDashboard } from '../services/dashboardService';
 import { 
   listLeads, createCallLog, createWalkIn, createDemo, updateDemoStatus, 
-  closeWon, closeLost, getAssignedActivities, updateWalkInStatus, 
+  closeWon, closeLost, reopenLead, getAssignedActivities, updateWalkInStatus, 
   updateSalesFollowUpStatus, rescheduleFollowUp, completeFollowUp,
   createSalesFollowUp, transferLead, sendWhatsAppActivity
 } from '../services/leadsService';
@@ -398,8 +398,8 @@ export default function AgentDashboard() {
     return match ? match.label : 'All Time';
   })();
 
-  const fetchDashboardData = useCallback(async () => {
-    setDashboardLoading(true);
+  const fetchDashboardData = useCallback(async (silent = false) => {
+    if (!silent) setDashboardLoading(true);
     try {
       const dateParams = buildDateParams();
       const res = await getAgentDashboard(dateParams);
@@ -420,7 +420,7 @@ export default function AgentDashboard() {
     } catch (err) {
       console.error('Failed to load agent dashboard overview', err);
     } finally {
-      setDashboardLoading(false);
+      if (!silent) setDashboardLoading(false);
     }
   }, [buildDateParams]);
 
@@ -438,9 +438,9 @@ export default function AgentDashboard() {
     fetchDashboardData();
   }, [fetchDashboardData, location.key, location.state]);
 
-  const fetchAssignedActivities = useCallback(async () => {
+  const fetchAssignedActivities = useCallback(async (silent = false) => {
     if (!isSalesAgent) return;
-    setAssignedLoading(true);
+    if (!silent) setAssignedLoading(true);
     try {
       const res = await getAssignedActivities();
       if (res) {
@@ -450,7 +450,7 @@ export default function AgentDashboard() {
     } catch (err) {
       console.error('Failed to load assigned activities', err);
     } finally {
-      setAssignedLoading(false);
+      if (!silent) setAssignedLoading(false);
     }
   }, [isSalesAgent]);
 
@@ -530,8 +530,8 @@ export default function AgentDashboard() {
     }
   };
 
-  const fetchMyLeads = useCallback(async () => {
-    setLoading(true);
+  const fetchMyLeads = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const params = {
@@ -549,9 +549,9 @@ export default function AgentDashboard() {
       setTotalLeads(res.total || 0);
       setTotalPages(res.totalPages || Math.ceil((res.total || 0) / pageSize) || 1);
     } catch (err) {
-      setError(err.response?.data?.message || 'Unable to load leads');
+      if (!silent) setError(err.response?.data?.message || 'Unable to load leads');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [page, pageSize, search, dispositionFilter, followUpFilter]);
 
@@ -613,37 +613,39 @@ export default function AgentDashboard() {
     setPage(1);
   };
 
-  // Automatic cross-agent synchronization: 30s background polling & window focus refresh
+  // Automatic cross-agent synchronization: silent background polling & window focus refresh (no UI blink)
   useEffect(() => {
-    const handleSync = () => {
-      fetchDashboardData();
-      fetchMyLeads();
+    let lastSyncAt = Date.now();
+    const handleSync = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastSyncAt < 10000) return;
+      lastSyncAt = now;
+      fetchDashboardData(true);
+      fetchMyLeads(true);
       if (isSalesAgent) {
-        fetchAssignedActivities();
+        fetchAssignedActivities(true);
       }
     };
 
-    const handleFocus = () => {
-      handleSync();
-    };
-
+    const handleLeadUpdated = () => handleSync(true);
+    const handleFocus = () => handleSync(false);
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        handleSync();
+        handleSync(false);
       }
     };
 
     window.addEventListener('focus', handleFocus);
-    window.addEventListener('telecrm:lead-updated', handleSync);
+    window.addEventListener('telecrm:lead-updated', handleLeadUpdated);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const intervalId = setInterval(() => {
-      handleSync();
+      handleSync(true);
     }, 30000);
 
     return () => {
       window.removeEventListener('focus', handleFocus);
-      window.removeEventListener('telecrm:lead-updated', handleSync);
+      window.removeEventListener('telecrm:lead-updated', handleLeadUpdated);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       clearInterval(intervalId);
     };
@@ -1511,6 +1513,19 @@ export default function AgentDashboard() {
         break;
       case 'close_lost':
         handleOpenOutcome(lead, 'LOST');
+        break;
+      case 'reopen_lead':
+        if (window.confirm(`Undo closure and reopen "${lead.organizationName || 'this lead'}" to OPEN status?`)) {
+          reopenLead(lead._id, { remarks: 'Reopened from Agent Dashboard' })
+            .then(() => {
+              setSnackbarMessage('Lead reopened successfully!');
+              fetchMyLeads(true);
+              fetchDashboardData(true);
+            })
+            .catch((err) => {
+              setSnackbarMessage(err.response?.data?.message || 'Failed to reopen lead');
+            });
+        }
         break;
       case 'view_lead':
         openHospitalDetail(lead._id, lead);
@@ -2988,6 +3003,35 @@ export default function AgentDashboard() {
                             }}
                           >
                             Action
+                          </Button>
+
+                          {/* Direct Call Logs Button */}
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            startIcon={<PhoneInTalk sx={{ fontSize: 14 }} />}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openHospitalDetail(lead._id, lead, { initialTab: 1 });
+                            }}
+                            sx={{
+                              borderRadius: 1.5,
+                              textTransform: 'none',
+                              fontSize: 12,
+                              fontWeight: 600,
+                              py: 0.45,
+                              px: 1.25,
+                              borderColor: '#cbd5e1',
+                              color: '#334155',
+                              whiteSpace: 'nowrap',
+                              '&:hover': {
+                                borderColor: 'primary.main',
+                                color: 'primary.main',
+                                bgcolor: 'rgba(234, 88, 12, 0.08)',
+                              },
+                            }}
+                          >
+                            Call Logs
                           </Button>
 
                           {/* Open / View Lead Button */}

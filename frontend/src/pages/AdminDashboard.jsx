@@ -115,8 +115,8 @@ export default function AdminDashboard() {
     return params;
   }, [dateFilter, customStart, customEnd]);
 
-  const fetchDashboard = useCallback(async () => {
-    setLoading(true);
+  const fetchDashboard = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const dateParams = buildDateParams();
       const params = { ...dateParams };
@@ -126,12 +126,12 @@ export default function AdminDashboard() {
     } catch (e) {
       console.error('Dashboard error', e);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [buildDateParams, filterAgentId]);
 
-  const fetchAdminLeads = useCallback(async () => {
-    setAdminLeadsLoading(true);
+  const fetchAdminLeads = useCallback(async (silent = false) => {
+    if (!silent) setAdminLeadsLoading(true);
     try {
       const params = {
         page: leadPage,
@@ -166,12 +166,12 @@ export default function AdminDashboard() {
     } catch (e) {
       console.error('Admin leads error', e);
     } finally {
-      setAdminLeadsLoading(false);
+      if (!silent) setAdminLeadsLoading(false);
     }
   }, [leadPage, leadPageSize, appliedSearch, dispositionFilter, followUpFilter, activeLeadTab]);
 
-  const fetchAgents = useCallback(async () => {
-    setAgentsLoading(true);
+  const fetchAgents = useCallback(async (silent = false) => {
+    if (!silent) setAgentsLoading(true);
     try {
       const dateParams = buildDateParams();
       const data = await getAgents(dateParams);
@@ -179,7 +179,7 @@ export default function AdminDashboard() {
     } catch (e) {
       console.error('Fetch agents error', e);
     } finally {
-      setAgentsLoading(false);
+      if (!silent) setAgentsLoading(false);
     }
   }, [buildDateParams]);
 
@@ -266,28 +266,29 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     const onLeadUpdate = () => {
-      fetchDashboard();
-      fetchAdminLeads();
+      fetchDashboard(true);
+      fetchAdminLeads(true);
     };
     window.addEventListener('telecrm:lead-updated', onLeadUpdate);
     return () => window.removeEventListener('telecrm:lead-updated', onLeadUpdate);
   }, [fetchDashboard, fetchAdminLeads]);
 
-  // Automatic cross-agent synchronization: 30s background polling & window focus refresh
+  // Automatic cross-agent synchronization: silent background polling & window focus refresh (no UI blink)
   useEffect(() => {
-    const handleSync = () => {
-      fetchDashboard();
-      fetchAgents();
-      fetchAdminLeads();
+    let lastSyncAt = Date.now();
+    const handleSync = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastSyncAt < 10000) return;
+      lastSyncAt = now;
+      fetchDashboard(true);
+      fetchAgents(true);
+      fetchAdminLeads(true);
     };
 
-    const handleFocus = () => {
-      handleSync();
-    };
-
+    const handleFocus = () => handleSync(false);
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        handleSync();
+        handleSync(false);
       }
     };
 
@@ -295,7 +296,7 @@ export default function AdminDashboard() {
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const intervalId = setInterval(() => {
-      handleSync();
+      handleSync(true);
     }, 30000);
 
     return () => {

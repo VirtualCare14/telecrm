@@ -22,9 +22,9 @@ import {
   Paper,
   Divider,
 } from '@mui/material';
-import { Close as CloseIcon, LocalFireDepartment, Whatshot, AcUnit } from '@mui/icons-material';
+import { Close as CloseIcon, LocalFireDepartment, Whatshot, AcUnit, Cancel, History } from '@mui/icons-material';
 import { LEAD_TEMPERATURES, LEAD_DISPOSITIONS } from '../utils/constants';
-import { updateLeadClassification } from '../services/leadsService';
+import { updateLeadClassification, updateLead, reopenLead } from '../services/leadsService';
 
 /**
  * LeadActionModal
@@ -82,6 +82,65 @@ export default function LeadActionModal({ open, onClose, lead, onUpdated }) {
     } catch (err) {
       console.error('Failed to update lead classification:', err);
       setError(err.response?.data?.message || 'Failed to update classification. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCloseLead = async () => {
+    if (!lead?._id || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const payload = {
+        status: 'Closed',
+        closureStatus: 'Closed',
+        closingRemark: remark.trim() || undefined,
+      };
+      const res = await updateLead(lead._id, payload);
+      const updated = res?.lead || { ...lead, status: 'Closed', closureStatus: 'Closed' };
+      setSuccess(true);
+      if (onUpdated) {
+        onUpdated(updated);
+      }
+      window.dispatchEvent(
+        new CustomEvent('telecrm:lead-updated', {
+          detail: { leadId: lead._id, lead: updated },
+        })
+      );
+      setTimeout(() => {
+        onClose();
+      }, 400);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to close lead. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleReopenLead = async () => {
+    if (!lead?._id || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await reopenLead(lead._id, {
+        remarks: remark.trim() || 'Reopened (undo close/lost) from Lead Action modal',
+      });
+      const updated = res?.lead || { ...lead, status: 'OPEN', closureStatus: 'OPEN', closedBy: null, closedAt: null };
+      setSuccess(true);
+      if (onUpdated) {
+        onUpdated(updated);
+      }
+      window.dispatchEvent(
+        new CustomEvent('telecrm:lead-updated', {
+          detail: { leadId: lead._id, lead: updated },
+        })
+      );
+      setTimeout(() => {
+        onClose();
+      }, 400);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to reopen lead. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -275,30 +334,57 @@ export default function LeadActionModal({ open, onClose, lead, onUpdated }) {
           </Box>
         </DialogContent>
 
-        <DialogActions sx={{ p: 2.5, borderTop: '1px solid', borderColor: 'divider', gap: 1 }}>
-          <Button
-            onClick={onClose}
-            disabled={submitting}
-            sx={{ borderRadius: 2, textTransform: 'none', color: 'text.secondary' }}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            variant="contained"
-            disabled={submitting}
-            startIcon={submitting && <CircularProgress size={16} color="inherit" />}
-            sx={{
-              borderRadius: 2,
-              textTransform: 'none',
-              fontWeight: 700,
-              px: 3,
-              bgcolor: 'primary.main',
-              '&:hover': { bgcolor: 'primary.dark' },
-            }}
-          >
-            {submitting ? 'Saving...' : 'Save Classification'}
-          </Button>
+        <DialogActions sx={{ p: 2.5, borderTop: '1px solid', borderColor: 'divider', gap: 1, justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          {(lead?.closureStatus && lead?.closureStatus !== 'OPEN') || lead?.status === 'Closed' || lead?.status === 'WON' || lead?.status === 'LOST' ? (
+            <Button
+              type="button"
+              variant="outlined"
+              color="warning"
+              disabled={submitting}
+              onClick={handleReopenLead}
+              startIcon={<History sx={{ fontSize: 16 }} />}
+              sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700 }}
+            >
+              Undo / Reopen Lead
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outlined"
+              color="error"
+              disabled={submitting}
+              onClick={handleCloseLead}
+              startIcon={<Cancel sx={{ fontSize: 16 }} />}
+              sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700 }}
+            >
+              Close Lead
+            </Button>
+          )}
+          <Box sx={{ display: 'flex', gap: 1 }}>
+            <Button
+              onClick={onClose}
+              disabled={submitting}
+              sx={{ borderRadius: 2, textTransform: 'none', color: 'text.secondary' }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="contained"
+              disabled={submitting}
+              startIcon={submitting && <CircularProgress size={16} color="inherit" />}
+              sx={{
+                borderRadius: 2,
+                textTransform: 'none',
+                fontWeight: 700,
+                px: 3,
+                bgcolor: 'primary.main',
+                '&:hover': { bgcolor: 'primary.dark' },
+              }}
+            >
+              {submitting ? 'Saving...' : 'Save Classification'}
+            </Button>
+          </Box>
         </DialogActions>
       </form>
     </Dialog>

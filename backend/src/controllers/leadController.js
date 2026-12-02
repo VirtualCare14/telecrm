@@ -21,7 +21,10 @@ exports.createLead = async (req, res, next) => {
   const session = await mongoose.startSession();
   session.startTransaction();
   try {
-    const { organizationName, industry, organizationType, address, leadSource, remarks, sourceRemarks, contacts, currentOwner, leadTemperature, temperature } = req.body;
+    const { organizationName, contactNumber, phone, industry, organizationType, address, leadSource, remarks, sourceRemarks, contacts, currentOwner, leadTemperature, temperature } = req.body;
+    const rawContactNumber = String(
+      contactNumber || phone || (Array.isArray(contacts) && contacts[0]?.phone) || ''
+    ).trim();
     if (!organizationName || !leadSource) {
       await session.abortTransaction();
       session.endSession();
@@ -272,7 +275,10 @@ exports.createLead = async (req, res, next) => {
     }
 
     const lead = await Lead.create([{
-      leadNumber, organizationName, industry, organizationType, address,
+      leadNumber, organizationName,
+      contactNumber: rawContactNumber,
+      phone: rawContactNumber,
+      industry, organizationType, address,
       leadSource,
       remarks: initialRemark,
       sourceRemarks: initialRemark,
@@ -322,11 +328,20 @@ exports.createLead = async (req, res, next) => {
         if (!c || (!c.name && !c.phone)) continue;
         const cp = await ContactPerson.create([{
           lead: leadId, name: c.name || 'Primary Contact', designation: c.designation,
-          phone: c.phone || '—', altPhone: c.altPhone, email: c.email,
+          phone: c.phone || rawContactNumber || '—', altPhone: c.altPhone, email: c.email,
           isPrimary: i === 0, createdBy: req.userId
         }], { session });
         if (i === 0) primaryContactId = cp[0]._id;
       }
+    } else if (rawContactNumber) {
+      const cp = await ContactPerson.create([{
+        lead: leadId,
+        name: organizationName || 'Primary Contact',
+        phone: rawContactNumber,
+        isPrimary: true,
+        createdBy: req.userId,
+      }], { session });
+      primaryContactId = cp[0]._id;
     }
 
     if (primaryContactId) {
@@ -406,9 +421,8 @@ exports.listLeads = async (req, res, next) => {
     const ownerParam = req.query.owner || req.query.currentOwner;
     const isAdmin = req.userRole === 'ADMIN' || req.user?.role?.toUpperCase() === 'ADMIN' || (req.agentRole && req.agentRole.toLowerCase() === 'admin');
 
-    if (!isAdmin) {
-      // Agents (Calling Agents & Sales Agents) can see leads they currently own, originally created,
-      // or have assigned/scheduled activities on (demos, walk-ins, follow-ups)
+    if (!isAdmin && req.query.onlyMine === 'true') {
+      // Optional strict filter when explicitly requested
       const [demoLeadIds, walkInLeadIds, followUpLeadIds, activityLeadIds] = await Promise.all([
         Demo.distinct('lead', { $or: [{ salesAgent: req.userId }, { assignedBy: req.userId }] }),
         WalkIn.distinct('lead', { $or: [{ salesAgent: req.userId }, { assignedBy: req.userId }] }),
@@ -747,7 +761,7 @@ exports.updateLead = async (req, res, next) => {
   session.startTransaction();
   try {
     const leadId = req.params.id;
-    const { organizationName, industry, organizationType, address, leadSource, remarks, sourceRemarks, existingSoftwareUsed, softwareName, leadTemperature, temperature, disposition } = req.body;
+    const { organizationName, contactNumber, phone, industry, organizationType, address, leadSource, remarks, sourceRemarks, existingSoftwareUsed, softwareName, leadTemperature, temperature, disposition, status, closureStatus, closingRemark } = req.body;
 
     const lead = await Lead.findById(leadId).session(session);
     if (!lead) {
@@ -766,6 +780,13 @@ exports.updateLead = async (req, res, next) => {
     const updaterName = req.user?.fullName || req.user?.username || 'Agent';
     const updates = {};
     if (organizationName !== undefined) updates.organizationName = organizationName;
+    if (contactNumber !== undefined) {
+      updates.contactNumber = String(contactNumber).trim();
+      updates.phone = String(contactNumber).trim();
+    } else if (phone !== undefined) {
+      updates.phone = String(phone).trim();
+      updates.contactNumber = String(phone).trim();
+    }
     if (industry !== undefined) updates.industry = industry;
     if (organizationType !== undefined) updates.organizationType = organizationType;
     if (address !== undefined) updates.address = address;
@@ -824,6 +845,25 @@ exports.updateLead = async (req, res, next) => {
       };
     }
 
+    const rawStatusUpdate = status !== undefined ? status : closureStatus;
+    if (rawStatusUpdate && typeof rawStatusUpdate === 'string') {
+      const normalizedStatus = rawStatusUpdate.trim();
+      if (['Closed', 'CLOSED'].includes(normalizedStatus)) {
+        updates.status = 'Closed';
+        updates.closureStatus = 'Closed';
+        updates.closedBy = req.userId;
+        updates.closedAt = new Date();
+        updates.nextFollowUpAt = null;
+        if (closingRemark !== undefined) {
+          updates.closingRemark = String(closingRemark).trim();
+        }
+      } else if (['OPEN', 'WON', 'LOST'].includes(normalizedStatus.toUpperCase())) {
+        const upper = normalizedStatus.toUpperCase();
+        updates.status = upper;
+        updates.closureStatus = upper;
+      }
+    }
+
     const previousValues = {};
     for (const key of Object.keys(updates)) {
       previousValues[key] = lead[key];
@@ -841,8 +881,12 @@ exports.updateLead = async (req, res, next) => {
       metadata.adminEdit = true;
     }
 
+    const activityAction = updates.status === 'Closed'
+      ? 'Lead Closed'
+      : (req.userRole === 'ADMIN' ? 'Admin Edited Lead' : 'Lead Updated');
+
     await LeadActivity.create([{
-      lead: leadId, action: req.userRole === 'ADMIN' ? 'Admin Edited Lead' : 'Lead Updated',
+      lead: leadId, action: activityAction,
       performedBy: req.userId, role: req.userRole,
       metadata
     }], { session });
@@ -1375,17 +1419,19 @@ exports.reopenLead = async (req, res, next) => {
       return res.status(404).json({ message: 'Lead not found' });
     }
 
-    if (lead.closureStatus === 'OPEN') {
+    if (lead.closureStatus === 'OPEN' && (!lead.status || lead.status === 'OPEN')) {
       await session.abortTransaction();
       session.endSession();
       return res.status(400).json({ message: 'Lead is already open' });
     }
 
-    const previousStatus = lead.closureStatus;
+    const previousStatus = lead.closureStatus || lead.status;
     lead.closureStatus = 'OPEN';
     lead.status = 'OPEN';
     lead.closedBy = null;
     lead.closedAt = null;
+    lead.lostReason = undefined;
+    lead.closingRemark = undefined;
     if (remarks && typeof remarks === 'string' && remarks.trim()) {
       lead.latestRemark = remarks.trim();
     }
@@ -1551,7 +1597,8 @@ exports.updateSalesFollowUpStatus = async (req, res, next) => {
     const isAdmin = req.userRole === 'ADMIN' || req.user?.role?.toUpperCase() === 'ADMIN' || (req.agentRole && req.agentRole.toLowerCase() === 'admin');
     const isOwner = lead.currentOwner?.toString() === req.userId;
     const isAssignedSalesAgent = followUp.salesAgent?.toString() === req.userId;
-    if (!isAdmin && !isOwner && !isAssignedSalesAgent) {
+    const isAgent = req.userRole === 'AGENT' || req.user?.role?.toUpperCase() === 'AGENT';
+    if (!isAdmin && !isOwner && !isAssignedSalesAgent && !isAgent) {
       await session.abortTransaction();
       session.endSession();
       return res.status(403).json({ message: 'Forbidden: You can only update follow-ups assigned to you or your leads' });

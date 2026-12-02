@@ -20,6 +20,7 @@ import {
   DialogContent,
   DialogActions,
   IconButton,
+  InputAdornment,
 } from '@mui/material';
 import {
   ArrowBack,
@@ -62,6 +63,7 @@ export default function CreateLead() {
   // Form State
   const [form, setForm] = useState({
     organizationName: '',
+    contactNumber: '',
     industry: '',
     organizationType: '',
     address: '',
@@ -175,6 +177,12 @@ export default function CreateLead() {
     if (!form.organizationName.trim()) {
       newFieldErrors.organizationName = 'Organization Name is required';
     }
+    const cleanedPhoneDigits = form.contactNumber.replace(/\D/g, '');
+    if (!form.contactNumber.trim()) {
+      newFieldErrors.contactNumber = 'Contact Number is required';
+    } else if (cleanedPhoneDigits.length < 7 || cleanedPhoneDigits.length > 15) {
+      newFieldErrors.contactNumber = 'Please enter a valid Contact Number (7 to 15 digits)';
+    }
     if (!form.leadSource) {
       newFieldErrors.leadSource = 'Lead Source is required';
     } else if (form.leadSource === 'Other' && !customSource.trim()) {
@@ -207,13 +215,17 @@ export default function CreateLead() {
 
       const payload = {
         organizationName: form.organizationName.trim(),
+        contactNumber: form.contactNumber.trim(),
+        phone: form.contactNumber.trim(),
         industry: form.industry,
         organizationType: form.organizationType,
         address: form.address.trim(),
         leadSource: finalLeadSource,
         leadTemperature: form.leadTemperature,
         remarks: remarks.trim(),
-        contacts: [],
+        contacts: form.contactNumber.trim()
+          ? [{ name: form.organizationName.trim() || 'Primary Contact', phone: form.contactNumber.trim(), isPrimary: true }]
+          : [],
         ...(form.hospitalLatitude && form.hospitalLongitude
           ? {
               hospitalCoordinates: {
@@ -467,6 +479,26 @@ export default function CreateLead() {
               onChange={handleFormChange('organizationName')}
               error={Boolean(fieldErrors.organizationName)}
               helperText={fieldErrors.organizationName}
+              sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+            />
+
+            {/* 1b. Contact Number * */}
+            <TextField
+              fullWidth
+              required
+              label="Contact Number"
+              placeholder="e.g. 9876543210 or +91 98765 43210"
+              value={form.contactNumber}
+              onChange={handleFormChange('contactNumber')}
+              error={Boolean(fieldErrors.contactNumber)}
+              helperText={fieldErrors.contactNumber || 'Primary phone number for this hospital/lead'}
+              InputProps={{
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <Phone sx={{ color: '#64748b', fontSize: 18 }} />
+                  </InputAdornment>
+                ),
+              }}
               sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
             />
 

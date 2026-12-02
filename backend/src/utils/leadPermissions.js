@@ -13,6 +13,9 @@ async function canAccessLead(lead, userId, userRole, agentRole) {
   const isAdmin = userRole === 'ADMIN' || (agentRole && agentRole.toLowerCase() === 'admin');
   if (isAdmin) return true;
 
+  // All authenticated CRM agents can view and work on existing CRM leads
+  if (userRole === 'AGENT') return true;
+
   const uId = userId?.toString();
   if (!uId) return false;
 

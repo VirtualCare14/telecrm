@@ -79,6 +79,8 @@ import {
   getLead,
   getLeadContacts,
   addContact,
+  updateContact,
+  setPrimaryContact,
   listCallLogs,
   createCallLog,
   listActivities,
@@ -221,6 +223,7 @@ export default function HospitalDetailDrawer({
   open,
   leadId,
   initialLead = null,
+  initialTab = 0,
   onClose,
   onLeadUpdated,
   onOpenCallLog,
@@ -488,15 +491,18 @@ export default function HospitalDetailDrawer({
   const [savingTransfer, setSavingTransfer] = useState(false);
 
   const [contactDialogOpen, setContactDialogOpen] = useState(false);
+  const [editingContactId, setEditingContactId] = useState(null);
   const [newContactName, setNewContactName] = useState('');
   const [newContactDesignation, setNewContactDesignation] = useState('');
   const [newContactPhone, setNewContactPhone] = useState('');
+  const [newContactAltPhone, setNewContactAltPhone] = useState('');
   const [newContactEmail, setNewContactEmail] = useState('');
   const [newContactIsPrimary, setNewContactIsPrimary] = useState(false);
   const [savingContact, setSavingContact] = useState(false);
 
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [editOrgName, setEditOrgName] = useState('');
+  const [editContactNumber, setEditContactNumber] = useState('');
   const [editOrgType, setEditOrgType] = useState('');
   const [editIndustry, setEditIndustry] = useState('');
   const [editAddress, setEditAddress] = useState('');
@@ -571,7 +577,7 @@ export default function HospitalDetailDrawer({
       } else {
         setLead(null);
       }
-      setCurrentTab(0);
+      setCurrentTab(typeof initialTab === 'number' ? initialTab : 0);
       fetchLeadDetails(true);
     } else {
       setLead(null);
@@ -584,7 +590,7 @@ export default function HospitalDetailDrawer({
       setExpandedRemarks({});
       setError(null);
     }
-  }, [open, leadId, initialLead, fetchLeadDetails]);
+  }, [open, leadId, initialLead, initialTab, fetchLeadDetails]);
 
   // Listen for global lead updates (e.g., from AddCallLogModal or transfer)
   useEffect(() => {
@@ -1198,14 +1204,51 @@ export default function HospitalDetailDrawer({
     }
   };
 
-  // 7. Reopen Lead
-  const handleReopen = async () => {
-    if (!window.confirm('Re-engage and reopen this lead?')) return;
+  // 6b. Quick Close Lead (sets status to "Closed")
+  const [closingQuickLead, setClosingQuickLead] = useState(false);
+  const handleQuickCloseLead = async () => {
+    if (!currentLead?._id || closingQuickLead) return;
+    if (!window.confirm(`Mark "${currentLead.organizationName || 'this lead'}" as Closed? The lead record and history will be preserved.`)) {
+      return;
+    }
+    setClosingQuickLead(true);
     try {
-      await reopenLead(currentLead._id, { remarks: 'Reopened from hospital details' });
-      notifyUpdated();
+      const res = await updateLead(currentLead._id, { status: 'Closed', closureStatus: 'Closed' });
+      const updated = res?.lead || { ...currentLead, status: 'Closed', closureStatus: 'Closed' };
+      setLead(updated);
+      notifyUpdated(updated);
+      window.dispatchEvent(
+        new CustomEvent('telecrm:lead-updated', {
+          detail: { leadId: currentLead._id, lead: updated },
+        })
+      );
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to close lead');
+    } finally {
+      setClosingQuickLead(false);
+    }
+  };
+
+  // 7. Reopen / Undo Close Lead
+  const [reopeningLead, setReopeningLead] = useState(false);
+  const handleReopen = async () => {
+    if (!currentLead?._id || reopeningLead) return;
+    if (!window.confirm('Undo closure and reopen this lead to OPEN status?')) return;
+    setReopeningLead(true);
+    try {
+      const res = await reopenLead(currentLead._id, { remarks: 'Reopened (undo close/lost) from hospital details' });
+      const updated = res?.lead || { ...currentLead, status: 'OPEN', closureStatus: 'OPEN', closedBy: null, closedAt: null };
+      setLead(updated);
+      notifyUpdated(updated);
+      window.dispatchEvent(
+        new CustomEvent('telecrm:lead-updated', {
+          detail: { leadId: currentLead._id, lead: updated },
+        })
+      );
     } catch (err) {
       alert(err.response?.data?.message || 'Failed to reopen lead');
+    } finally {
+      setReopeningLead(false);
     }
   };
 
@@ -1241,6 +1284,7 @@ export default function HospitalDetailDrawer({
   // 9. Edit Basic Details
   const handleOpenEditDialog = () => {
     setEditOrgName(currentLead?.organizationName || '');
+    setEditContactNumber(contactPhone || currentLead?.contactNumber || currentLead?.phone || '');
     setEditOrgType(currentLead?.organizationType || 'Hospital');
     setEditIndustry(currentLead?.industry || 'Healthcare');
     setEditAddress(currentLead?.address || '');
@@ -1256,14 +1300,21 @@ export default function HospitalDetailDrawer({
     }
     setSavingEdit(true);
     try {
+      const trimmedPhone = (editContactNumber || '').trim();
       await updateLead(currentLead._id, {
         organizationName: editOrgName,
+        ...(trimmedPhone ? { contactNumber: trimmedPhone, phone: trimmedPhone } : {}),
         organizationType: editOrgType,
         industry: editIndustry,
         address: editAddress,
         leadSource: editLeadSource,
         remarks: editRemarks,
       });
+      if (trimmedPhone && primaryContact?._id && trimmedPhone !== primaryContact.phone) {
+        try {
+          await updateContact(currentLead._id, primaryContact._id, { phone: trimmedPhone });
+        } catch (_) {}
+      }
       setEditDialogOpen(false);
       notifyUpdated();
     } catch (err) {
@@ -1273,34 +1324,70 @@ export default function HospitalDetailDrawer({
     }
   };
 
-  // 10. Add Contact
+  // 10. Add / Edit Contact
   const handleOpenContactDialog = () => {
+    setEditingContactId(null);
     setNewContactName('');
     setNewContactDesignation('');
     setNewContactPhone('');
+    setNewContactAltPhone('');
     setNewContactEmail('');
     setNewContactIsPrimary(contacts.length === 0);
     setContactDialogOpen(true);
   };
 
+  const handleOpenEditContactDialog = (contactObj) => {
+    setEditingContactId(contactObj?._id || null);
+    setNewContactName(contactObj?.name || (contactName === 'Primary Contact' ? '' : contactName) || '');
+    setNewContactDesignation(contactObj?.designation || '');
+    setNewContactPhone(contactObj?.phone || contactPhone || '');
+    setNewContactAltPhone(contactObj?.altPhone || '');
+    setNewContactEmail(contactObj?.email || '');
+    setNewContactIsPrimary(Boolean(contactObj?.isPrimary || !contactObj?._id));
+    setContactDialogOpen(true);
+  };
+
   const handleSaveContact = async () => {
-    if (!newContactName || !newContactPhone) {
+    if (!newContactName.trim() || !newContactPhone.trim()) {
       alert('Contact Name and Phone are required.');
       return;
     }
     setSavingContact(true);
     try {
-      await addContact(currentLead._id, {
-        name: newContactName,
-        designation: newContactDesignation,
-        phone: newContactPhone,
-        email: newContactEmail,
-        isPrimary: newContactIsPrimary,
-      });
+      const trimmedPhone = newContactPhone.trim();
+      if (editingContactId) {
+        await updateContact(currentLead._id, editingContactId, {
+          name: newContactName.trim(),
+          designation: newContactDesignation.trim(),
+          phone: trimmedPhone,
+          altPhone: newContactAltPhone.trim(),
+          email: newContactEmail.trim(),
+        });
+        const wasPrimary = contacts.find((c) => c._id === editingContactId)?.isPrimary;
+        if (newContactIsPrimary && !wasPrimary) {
+          await setPrimaryContact(currentLead._id, editingContactId);
+        }
+        if (newContactIsPrimary || wasPrimary || editingContactId === primaryContact?._id) {
+          await updateLead(currentLead._id, { contactNumber: trimmedPhone, phone: trimmedPhone });
+        }
+      } else {
+        await addContact(currentLead._id, {
+          name: newContactName.trim(),
+          designation: newContactDesignation.trim(),
+          phone: trimmedPhone,
+          altPhone: newContactAltPhone.trim(),
+          email: newContactEmail.trim(),
+          isPrimary: newContactIsPrimary,
+        });
+        if (newContactIsPrimary) {
+          await updateLead(currentLead._id, { contactNumber: trimmedPhone, phone: trimmedPhone });
+        }
+      }
       setContactDialogOpen(false);
+      setEditingContactId(null);
       notifyUpdated();
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to add contact');
+      alert(err.response?.data?.message || (editingContactId ? 'Failed to update contact' : 'Failed to add contact'));
     } finally {
       setSavingContact(false);
     }
@@ -2295,29 +2382,40 @@ export default function HospitalDetailDrawer({
                                     </Tooltip>
                                   )}
                                 </Box>
-                                {contactPhone && (
-                                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                                    <Tooltip title="Call">
-                                      <IconButton
-                                        component="a"
-                                        href={`tel:${contactPhone}`}
-                                        size="small"
-                                        sx={{ p: 0.5, bgcolor: 'rgba(2, 132, 199, 0.1)', color: '#0284c7' }}
-                                      >
-                                        <PhoneInTalk sx={{ fontSize: 14 }} />
-                                      </IconButton>
-                                    </Tooltip>
-                                    <Tooltip title="Send WhatsApp">
-                                      <IconButton
-                                        size="small"
-                                        onClick={() => handleOpenWhatsAppDialog('contact')}
-                                        sx={{ p: 0.5, bgcolor: 'rgba(37, 211, 102, 0.1)', color: '#16a34a' }}
-                                      >
-                                        <WhatsAppIcon sx={{ fontSize: 14 }} />
-                                      </IconButton>
-                                    </Tooltip>
-                                  </Box>
-                                )}
+                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                                  {contactPhone && (
+                                    <>
+                                      <Tooltip title="Call">
+                                        <IconButton
+                                          component="a"
+                                          href={`tel:${contactPhone}`}
+                                          size="small"
+                                          sx={{ p: 0.5, bgcolor: 'rgba(2, 132, 199, 0.1)', color: '#0284c7' }}
+                                        >
+                                          <PhoneInTalk sx={{ fontSize: 14 }} />
+                                        </IconButton>
+                                      </Tooltip>
+                                      <Tooltip title="Send WhatsApp">
+                                        <IconButton
+                                          size="small"
+                                          onClick={() => handleOpenWhatsAppDialog('contact')}
+                                          sx={{ p: 0.5, bgcolor: 'rgba(37, 211, 102, 0.1)', color: '#16a34a' }}
+                                        >
+                                          <WhatsAppIcon sx={{ fontSize: 14 }} />
+                                        </IconButton>
+                                      </Tooltip>
+                                    </>
+                                  )}
+                                  <Tooltip title="Edit Primary Contact">
+                                    <IconButton
+                                      size="small"
+                                      onClick={() => handleOpenEditContactDialog(primaryContact || { name: contactName, phone: contactPhone, isPrimary: true })}
+                                      sx={{ p: 0.5, bgcolor: 'rgba(234, 88, 12, 0.1)', color: '#ea580c' }}
+                                    >
+                                      <Edit sx={{ fontSize: 14 }} />
+                                    </IconButton>
+                                  </Tooltip>
+                                </Box>
                               </Box>
                               {primaryContact?.email && (
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.75 }}>
@@ -2354,13 +2452,24 @@ export default function HospitalDetailDrawer({
                                     <Typography variant="caption" sx={{ color: '#334155', fontWeight: 600 }}>
                                       📞 {c.phone}
                                     </Typography>
-                                    {c.phone && (
-                                      <Tooltip title="Call">
-                                        <IconButton component="a" href={`tel:${c.phone}`} size="small" sx={{ p: 0.2, color: '#0284c7' }}>
-                                          <PhoneInTalk sx={{ fontSize: 12 }} />
+                                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                                      {c.phone && (
+                                        <Tooltip title="Call">
+                                          <IconButton component="a" href={`tel:${c.phone}`} size="small" sx={{ p: 0.2, color: '#0284c7' }}>
+                                            <PhoneInTalk sx={{ fontSize: 12 }} />
+                                          </IconButton>
+                                        </Tooltip>
+                                      )}
+                                      <Tooltip title="Edit Contact">
+                                        <IconButton
+                                          size="small"
+                                          onClick={() => handleOpenEditContactDialog(c)}
+                                          sx={{ p: 0.2, color: '#ea580c' }}
+                                        >
+                                          <Edit sx={{ fontSize: 12 }} />
                                         </IconButton>
                                       </Tooltip>
-                                    )}
+                                    </Box>
                                   </Box>
                                   {c.email && (
                                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.25 }}>
@@ -3077,6 +3186,31 @@ export default function HospitalDetailDrawer({
             >
               Walk-in
             </Button>
+            {(currentLead?.closureStatus && currentLead?.closureStatus !== 'OPEN') || currentLead?.status === 'Closed' || currentLead?.status === 'WON' || currentLead?.status === 'LOST' ? (
+              <Button
+                variant="outlined"
+                size="small"
+                color="warning"
+                disabled={reopeningLead}
+                onClick={handleReopen}
+                startIcon={reopeningLead ? <CircularProgress size={14} color="inherit" /> : <History sx={{ fontSize: 15 }} />}
+                sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 600, fontSize: 12 }}
+              >
+                {reopeningLead ? 'Reopening...' : 'Undo / Reopen Lead'}
+              </Button>
+            ) : (
+              <Button
+                variant="outlined"
+                size="small"
+                color="error"
+                disabled={closingQuickLead}
+                onClick={handleQuickCloseLead}
+                startIcon={closingQuickLead ? <CircularProgress size={14} color="inherit" /> : <Cancel sx={{ fontSize: 15 }} />}
+                sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 600, fontSize: 12 }}
+              >
+                {closingQuickLead ? 'Closing...' : 'Close Lead'}
+              </Button>
+            )}
           </Box>
 
           <Button
@@ -3941,7 +4075,7 @@ export default function HospitalDetailDrawer({
       </Dialog>
 
       {/* ===================== DIALOG: EDIT LEAD INFO ===================== */}
-      <Dialog open={editDialogOpen} onClose={() => !savingEdit && setEditDialogOpen(false)} maxWidth="sm" fullWidth>
+      <Dialog open={editDialogOpen} onClose={() => !savingEdit && setEditDialogOpen(false)} maxWidth="sm" fullWidth sx={{ zIndex: 1500 }}>
         <DialogTitle sx={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 1 }}>
           <Edit sx={{ color: 'primary.main' }} />
           Edit Hospital Information
@@ -3954,6 +4088,15 @@ export default function HospitalDetailDrawer({
               fullWidth
               value={editOrgName}
               onChange={(e) => setEditOrgName(e.target.value)}
+            />
+
+            <TextField
+              label="Primary Contact Number"
+              size="small"
+              fullWidth
+              value={editContactNumber}
+              onChange={(e) => setEditContactNumber(e.target.value)}
+              placeholder="e.g. 9876543210"
             />
 
             <Grid container spacing={2}>
@@ -4029,11 +4172,11 @@ export default function HospitalDetailDrawer({
         </DialogActions>
       </Dialog>
 
-      {/* ===================== DIALOG: ADD CONTACT ===================== */}
-      <Dialog open={contactDialogOpen} onClose={() => !savingContact && setContactDialogOpen(false)} maxWidth="sm" fullWidth>
+      {/* ===================== DIALOG: ADD / EDIT CONTACT ===================== */}
+      <Dialog open={contactDialogOpen} onClose={() => !savingContact && setContactDialogOpen(false)} maxWidth="sm" fullWidth sx={{ zIndex: 1500 }}>
         <DialogTitle sx={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 1 }}>
-          <PersonAdd sx={{ color: 'primary.main' }} />
-          Add Contact Person
+          {editingContactId ? <Edit sx={{ color: 'primary.main' }} /> : <PersonAdd sx={{ color: 'primary.main' }} />}
+          {editingContactId ? 'Edit Contact Person' : 'Add Contact Person'}
         </DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2} sx={{ pt: 1 }}>
@@ -4059,6 +4202,13 @@ export default function HospitalDetailDrawer({
               onChange={(e) => setNewContactPhone(e.target.value)}
             />
             <TextField
+              label="Alternate Phone (Optional)"
+              size="small"
+              fullWidth
+              value={newContactAltPhone}
+              onChange={(e) => setNewContactAltPhone(e.target.value)}
+            />
+            <TextField
               label="Email (Optional)"
               type="email"
               size="small"
@@ -4080,7 +4230,7 @@ export default function HospitalDetailDrawer({
         <DialogActions sx={{ p: 2 }}>
           <Button onClick={() => setContactDialogOpen(false)} disabled={savingContact}>Cancel</Button>
           <Button variant="contained" onClick={handleSaveContact} disabled={savingContact}>
-            {savingContact ? <CircularProgress size={20} /> : 'Add Contact'}
+            {savingContact ? <CircularProgress size={20} /> : (editingContactId ? 'Save Contact' : 'Add Contact')}
           </Button>
         </DialogActions>
       </Dialog>

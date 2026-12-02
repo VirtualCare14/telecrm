@@ -59,6 +59,73 @@ exports.createAgent = async (req, res, next) => {
       role: 'AGENT',
       agentRole: roleDoc.name
     });
+
+    // Automatically transfer all current CRM leads to the newly created agent
+    let transferredLeadsCount = 0;
+    try {
+      const existingLeads = await Lead.find({ currentOwner: { $ne: user._id } })
+        .select('_id currentOwner')
+        .lean();
+
+      if (existingLeads.length > 0) {
+        const now = new Date();
+        const actorId = req.userId || user._id;
+        const actorName = req.user?.fullName || req.user?.username || 'Admin';
+        const actorRole = req.userRole || 'ADMIN';
+        const leadIds = existingLeads.map((l) => l._id);
+
+        await Lead.updateMany(
+          { _id: { $in: leadIds } },
+          {
+            $set: {
+              currentOwner: user._id,
+              updatedBy: actorId,
+              updatedByName: actorName,
+            },
+            $push: {
+              ownershipHistory: {
+                previousOwner: null,
+                previousOwnerName: 'Previous Agent',
+                newOwner: user._id,
+                newOwnerName: user.fullName || user.username,
+                transferredBy: actorId,
+                transferredByName: actorName,
+                transferredAt: now,
+                remarks: `Automatically transferred all current leads on creation of ${user.fullName || user.username}`,
+                reason: 'New Agent Auto-Assignment',
+                isInitial: false,
+              },
+            },
+          }
+        );
+
+        await LeadTransferRequest.updateMany(
+          { lead: { $in: leadIds }, status: 'Pending' },
+          { $set: { status: 'Approved', respondedAt: now } }
+        );
+
+        const activityDocs = existingLeads.map((l) => ({
+          lead: l._id,
+          action: 'Lead Transferred',
+          performedBy: actorId,
+          role: actorRole,
+          details: `Auto-transferred to new agent ${user.fullName || user.username} on agent creation`,
+          metadata: {
+            fromAgentId: l.currentOwner ? l.currentOwner.toString() : null,
+            toAgentId: user._id.toString(),
+            toAgentName: user.fullName || user.username,
+            reason: 'New Agent Auto-Assignment',
+          },
+          createdAt: now,
+          updatedAt: now,
+        }));
+        await LeadActivity.insertMany(activityDocs);
+        transferredLeadsCount = existingLeads.length;
+      }
+    } catch (transferErr) {
+      console.error('Auto-transfer on new agent creation failed:', transferErr);
+    }
+
     res.status(201).json({ 
       user: { 
         id: user._id, 
@@ -67,7 +134,8 @@ exports.createAgent = async (req, res, next) => {
         role: user.role, 
         agentRole: user.agentRole,
         active: user.active 
-      } 
+      },
+      transferredLeadsCount,
     });
   } catch (err) {
     next(err);

@@ -240,7 +240,8 @@ exports.updateDemoStatus = async (req, res, next) => {
     const isAdmin = req.userRole === 'ADMIN' || req.user?.role?.toUpperCase() === 'ADMIN' || (req.agentRole && req.agentRole.toLowerCase() === 'admin');
     const isOwner = lead.currentOwner?.toString() === req.userId;
     const isAssignedSalesAgent = demo.salesAgent?.toString() === req.userId;
-    if (!isAdmin && !isOwner && !isAssignedSalesAgent) {
+    const isAgent = req.userRole === 'AGENT' || req.user?.role?.toUpperCase() === 'AGENT';
+    if (!isAdmin && !isOwner && !isAssignedSalesAgent && !isAgent) {
       await session.abortTransaction();
       session.endSession();
       return res.status(403).json({ message: 'Forbidden: You can only update demos assigned to you or your leads' });

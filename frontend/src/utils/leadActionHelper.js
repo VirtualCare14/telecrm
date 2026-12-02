@@ -22,10 +22,17 @@ export function getLeadActionMenuItems(lead, user, explicitIsAdmin) {
 
   const isWon = lead.closureStatus === 'WON';
   const isLost = lead.closureStatus === 'LOST';
+  const isClosed = lead.closureStatus === 'Closed' || lead.closureStatus === 'CLOSED' || lead.status === 'Closed' || lead.status === 'CLOSED';
 
-  // 1. Closed leads: allow Transfer, View Lead, and Delete Lead (Admin only)
-  if (isWon || isLost) {
+  // 1. Closed leads: allow Undo / Reopen, Transfer, View Lead, and Delete Lead (Admin only)
+  if (isWon || isLost || isClosed) {
     const items = [
+      {
+        key: 'reopen_lead',
+        label: 'Undo / Reopen Lead',
+        category: 'outcome',
+        color: '#d97706',
+      },
       {
         key: 'transfer_lead',
         label: 'Transfer Lead',

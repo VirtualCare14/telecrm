@@ -8,6 +8,7 @@ export function HospitalDetailProvider({ children }) {
   const [open, setOpen] = useState(false);
   const [leadId, setLeadId] = useState(null);
   const [initialLead, setInitialLead] = useState(null);
+  const [initialTab, setInitialTab] = useState(0);
 
   // Global Call Log Modal state
   const [callLogOpen, setCallLogOpen] = useState(false);
@@ -15,7 +16,7 @@ export function HospitalDetailProvider({ children }) {
   const [callLogContacts, setCallLogContacts] = useState(null);
   const [callLogPrefill, setCallLogPrefill] = useState(null);
 
-  const openHospitalDetail = useCallback((leadOrId, fallbackData = null) => {
+  const openHospitalDetail = useCallback((leadOrId, fallbackData = null, options = {}) => {
     if (!leadOrId) return;
 
     if (typeof leadOrId === 'object') {
@@ -27,6 +28,7 @@ export function HospitalDetailProvider({ children }) {
       setLeadId(String(leadOrId));
       setInitialLead(fallbackData || null);
     }
+    setInitialTab(typeof options?.initialTab === 'number' ? options.initialTab : 0);
     setOpen(true);
   }, []);
 
@@ -89,6 +91,7 @@ export function HospitalDetailProvider({ children }) {
         open={open}
         leadId={leadId}
         initialLead={initialLead}
+        initialTab={initialTab}
         onClose={closeHospitalDetail}
         onLeadUpdated={handleLeadUpdated}
         onOpenCallLog={openCallLog}

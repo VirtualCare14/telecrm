@@ -55,6 +55,8 @@ const validateDeviceName = (val) => {
 exports.createLead = [
   body('leadTemperature').optional({ nullable: true }).trim(),
   body('organizationName').trim().notEmpty().withMessage('organizationName is required'),
+  body('contactNumber').optional({ nullable: true }).trim(),
+  body('phone').optional({ nullable: true }).trim(),
   body('leadSource').trim().notEmpty().withMessage('leadSource is required'),
   body('contacts').optional().isArray(),
   body('contacts.*.name').optional().trim(),

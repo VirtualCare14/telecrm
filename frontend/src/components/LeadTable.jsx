@@ -15,7 +15,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { formatDateTime, formatDateToYYYYMMDD } from '../utils/dateHelpers';
 import { getLeadActionMenuItems } from '../utils/leadActionHelper';
-import { deleteLead } from '../services/leadsService';
+import { deleteLead, reopenLead } from '../services/leadsService';
 import { classifyLead } from '../utils/leadScoring';
 import { useHospitalDetail } from '../context/HospitalDetailContext';
 import LeadActionModal from './LeadActionModal';
@@ -73,6 +73,17 @@ export default function LeadTable({ leads, loading, onLeadDeleted, onDeleteLead,
       }
     } else if (actionKey === 'view_lead') {
       openHospitalDetail(targetLead._id, targetLead);
+    } else if (actionKey === 'reopen_lead') {
+      if (window.confirm(`Undo closure and reopen "${targetLead.organizationName || 'this lead'}" to OPEN status?`)) {
+        reopenLead(targetLead._id, { remarks: 'Reopened from Leads table' })
+          .then((res) => {
+            if (onLeadUpdated) onLeadUpdated(res?.lead || { ...targetLead, status: 'OPEN', closureStatus: 'OPEN' });
+            window.dispatchEvent(new CustomEvent('telecrm:lead-updated', { detail: { leadId: targetLead._id } }));
+          })
+          .catch((err) => {
+            alert(err.response?.data?.message || 'Failed to reopen lead');
+          });
+      }
     } else if (actionKey === 'log_call' || actionKey === 'call_now') {
       if (openCallLog) {
         openCallLog(targetLead);
@@ -383,29 +394,55 @@ export default function LeadTable({ leads, loading, onLeadDeleted, onDeleteLead,
                     })()}
                   </TableCell>
                   <TableCell align="center" onClick={(e) => e.stopPropagation()}>
-                    <Button
-                      size="small"
-                      variant="contained"
-                      endIcon={<KeyboardArrowDown sx={{ fontSize: 15 }} />}
-                      onClick={(e) => handleOpenActionMenu(e, l)}
-                      sx={{
-                        borderRadius: 1.5,
-                        textTransform: 'none',
-                        fontSize: 12,
-                        fontWeight: 700,
-                        py: 0.4,
-                        px: 1.5,
-                        bgcolor: 'primary.main',
-                        color: '#ffffff',
-                        boxShadow: '0 2px 6px rgba(234, 88, 12, 0.25)',
-                        '&:hover': {
-                          bgcolor: 'primary.dark',
-                          boxShadow: '0 4px 10px rgba(234, 88, 12, 0.35)',
-                        },
-                      }}
-                    >
-                      Action
-                    </Button>
+                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.75 }}>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<PhoneInTalk sx={{ fontSize: 14 }} />}
+                        onClick={() => openHospitalDetail(l._id, l, { initialTab: 1 })}
+                        sx={{
+                          borderRadius: 1.5,
+                          textTransform: 'none',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          py: 0.4,
+                          px: 1.25,
+                          borderColor: '#cbd5e1',
+                          color: '#334155',
+                          whiteSpace: 'nowrap',
+                          '&:hover': {
+                            borderColor: 'primary.main',
+                            color: 'primary.main',
+                            bgcolor: 'rgba(234, 88, 12, 0.08)',
+                          },
+                        }}
+                      >
+                        Call Logs
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        endIcon={<KeyboardArrowDown sx={{ fontSize: 15 }} />}
+                        onClick={(e) => handleOpenActionMenu(e, l)}
+                        sx={{
+                          borderRadius: 1.5,
+                          textTransform: 'none',
+                          fontSize: 12,
+                          fontWeight: 700,
+                          py: 0.4,
+                          px: 1.5,
+                          bgcolor: 'primary.main',
+                          color: '#ffffff',
+                          boxShadow: '0 2px 6px rgba(234, 88, 12, 0.25)',
+                          '&:hover': {
+                            bgcolor: 'primary.dark',
+                            boxShadow: '0 4px 10px rgba(234, 88, 12, 0.35)',
+                          },
+                        }}
+                      >
+                        Action
+                      </Button>
+                    </Box>
                   </TableCell>
                 </TableRow>
               );
