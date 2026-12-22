@@ -38,6 +38,7 @@ import { CALL_DISPOSITIONS, LOST_REASONS, LEAD_SOURCES, INDUSTRIES, ORGANIZATION
 import { classifyLead } from '../utils/leadScoring';
 import { captureCurrentLocation, getDeviceInstallationId } from '../utils/deviceLocationHelper';
 import VisitLocationCaptureBox from '../components/VisitLocationCaptureBox';
+import { PlivoLeadDialer, PlivoLeadRecordingList } from '../components/PlivoLeadDialer';
 import { calculateHaversineDistance } from '../utils/geoUtils';
 import { MyLocation, OpenInNew, Devices, GpsFixed, LocationOff, PhotoCamera } from '@mui/icons-material';
 
@@ -1765,6 +1766,10 @@ export default function LeadDetails() {
 
           {/* Quick Actions Buttons */}
           <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+            <PlivoLeadDialer
+              leadId={id}
+              phone={lead.primaryContact?.phone || contacts[0]?.phone || lead.phone || ''}
+            />
             {canEdit && (
               <Button
                 size="small"
@@ -1919,6 +1924,9 @@ export default function LeadDetails() {
               {/* Tab 0: Call Trail */}
               {historyTab === 0 && (
                 <Box>
+                  <Box sx={{ mb: 2 }}>
+                    <PlivoLeadRecordingList leadId={id} />
+                  </Box>
                   {logs.length === 0 ? (
                     <Box sx={{ py: 6, textAlign: 'center' }}>
                       <Phone sx={{ fontSize: 40, color: 'text.secondary', mb: 1, opacity: 0.5 }} />

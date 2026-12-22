@@ -102,6 +102,7 @@ import {
 } from '../services/leadsService';
 import { getActiveAgents } from '../services/agentService';
 import CalendarDatePicker from './CalendarDatePicker';
+import { PlivoLeadDialer, PlivoLeadRecordingList } from './PlivoLeadDialer';
 import {
   formatDateTime,
   formatDate,
@@ -1824,20 +1825,7 @@ export default function HospitalDetailDrawer({
             {/* Right: Quick Action Controls */}
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
               {contactPhone && (
-                <Tooltip title="Call Primary Contact">
-                  <IconButton
-                    component="a"
-                    href={`tel:${contactPhone}`}
-                    size="small"
-                    sx={{
-                      bgcolor: 'rgba(2, 132, 199, 0.1)',
-                      color: '#0284c7',
-                      '&:hover': { bgcolor: 'rgba(2, 132, 199, 0.2)' },
-                    }}
-                  >
-                    <PhoneInTalk sx={{ fontSize: 18 }} />
-                  </IconButton>
-                </Tooltip>
+                <PlivoLeadDialer leadId={leadId} phone={contactPhone} />
               )}
               {contactPhone && (
                 <Tooltip title="WhatsApp Message">
@@ -2786,6 +2774,7 @@ export default function HospitalDetailDrawer({
               {/* ==================== TAB 1: CALLS & FOLLOW-UPS ==================== */}
               {currentTab === 1 && (
                 <Stack spacing={2.5}>
+                  <PlivoLeadRecordingList leadId={leadId} />
                   <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <Typography variant="subtitle1" fontWeight={700} sx={{ color: '#0f172a' }}>
                       Call Logs & Follow-up History

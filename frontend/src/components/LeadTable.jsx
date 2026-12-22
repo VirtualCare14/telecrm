@@ -417,7 +417,7 @@ export default function LeadTable({ leads, loading, onLeadDeleted, onDeleteLead,
                           },
                         }}
                       >
-                        Call Logs
+                        Call
                       </Button>
                       <Button
                         size="small"
