@@ -18,6 +18,7 @@ const adminRouter = require('./routes/admin');
 const dashboardRouter = require('./routes/dashboard');
 const rolesRouter = require('./routes/roles');
 const notificationsRouter = require('./routes/notifications');
+const plivoRouter = require('./routes/plivo');
 
 const app = express();
 
@@ -91,6 +92,7 @@ app.use('/api/admin', adminRouter);
 app.use('/api/dashboard', dashboardRouter);
 app.use('/api/roles', rolesRouter);
 app.use('/api/notifications', notificationsRouter);
+app.use('/api/plivo', plivoRouter);
 
 app.use((req, res, next) => {
   res.status(404).json({ message: 'Not Found' });
