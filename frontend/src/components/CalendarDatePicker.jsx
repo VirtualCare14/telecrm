@@ -394,6 +394,7 @@ export default function CalendarDatePicker({
         open={open}
         anchorEl={anchorEl}
         onClose={handleClose}
+        sx={{ zIndex: 1700 }}
         anchorOrigin={{
           vertical: 'bottom',
           horizontal: 'left',

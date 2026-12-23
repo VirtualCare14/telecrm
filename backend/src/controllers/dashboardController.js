@@ -403,10 +403,9 @@ exports.agentDashboard = async (req, res, next) => {
     const actStart = start || startOfToday;
     const actEnd = end || endOfToday;
 
-    // Show all CRM leads on Agent Dashboard (consistent with listLeads)
-    const matchOwner = {};
+    const matchOwner = { $or: [{ currentOwner: ownerObjId }, { createdBy: ownerObjId }] };
 
-    // Get all lead IDs for cross-referencing activities
+    // Get lead IDs owned/created by agent for cross-referencing activities
     const agentLeads = await Lead.find(matchOwner).select('_id').lean();
     const agentLeadIds = agentLeads.map(l => l._id);
 

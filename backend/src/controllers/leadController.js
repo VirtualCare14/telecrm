@@ -421,8 +421,9 @@ exports.listLeads = async (req, res, next) => {
     const ownerParam = req.query.owner || req.query.currentOwner;
     const isAdmin = req.userRole === 'ADMIN' || req.user?.role?.toUpperCase() === 'ADMIN' || (req.agentRole && req.agentRole.toLowerCase() === 'admin');
 
-    if (!isAdmin && req.query.onlyMine === 'true') {
-      // Optional strict filter when explicitly requested
+    if (!isAdmin) {
+      // Agents (Calling Agents & Sales Agents) can see leads they currently own, originally created,
+      // or have assigned/scheduled activities on (demos, walk-ins, follow-ups)
       const [demoLeadIds, walkInLeadIds, followUpLeadIds, activityLeadIds] = await Promise.all([
         Demo.distinct('lead', { $or: [{ salesAgent: req.userId }, { assignedBy: req.userId }] }),
         WalkIn.distinct('lead', { $or: [{ salesAgent: req.userId }, { assignedBy: req.userId }] }),
@@ -1597,8 +1598,7 @@ exports.updateSalesFollowUpStatus = async (req, res, next) => {
     const isAdmin = req.userRole === 'ADMIN' || req.user?.role?.toUpperCase() === 'ADMIN' || (req.agentRole && req.agentRole.toLowerCase() === 'admin');
     const isOwner = lead.currentOwner?.toString() === req.userId;
     const isAssignedSalesAgent = followUp.salesAgent?.toString() === req.userId;
-    const isAgent = req.userRole === 'AGENT' || req.user?.role?.toUpperCase() === 'AGENT';
-    if (!isAdmin && !isOwner && !isAssignedSalesAgent && !isAgent) {
+    if (!isAdmin && !isOwner && !isAssignedSalesAgent) {
       await session.abortTransaction();
       session.endSession();
       return res.status(403).json({ message: 'Forbidden: You can only update follow-ups assigned to you or your leads' });

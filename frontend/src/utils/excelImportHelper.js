@@ -126,6 +126,8 @@ export function validateLeadRow(rawRow, rowIndex) {
     },
     payload: isValid ? {
       organizationName: orgName,
+      contactNumber: rawPhone,
+      phone: rawPhone,
       address,
       leadSource: finalLeadSource,
       remarks,
@@ -158,7 +160,8 @@ export async function parseExcelFile(file) {
 
         const firstSheetName = workbook.SheetNames[0];
         const worksheet = workbook.Sheets[firstSheetName];
-        const rawRows = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+        const rawRows = XLSX.utils.sheet_to_json(worksheet, { defval: '' })
+          .filter((row) => Object.values(row).some((val) => String(val ?? '').trim() !== ''));
 
         if (!rawRows || rawRows.length === 0) {
           return reject(new Error('The uploaded Excel sheet is empty. Please add lead rows to import.'));
@@ -256,5 +259,20 @@ export function downloadExcelTemplate() {
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Leads Template');
 
-  XLSX.writeFile(workbook, 'telecrm_lead_import_template.xlsx');
+  try {
+    const wbout = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+    const blob = new Blob([wbout], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', 'telecrm_lead_import_template.xlsx');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    XLSX.writeFile(workbook, 'telecrm_lead_import_template.xlsx');
+  }
 }

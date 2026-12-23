@@ -451,8 +451,11 @@ export default function HospitalDetailDrawer({
   const [rescheduleTime, setRescheduleTime] = useState('10:00');
   const [rescheduleRemark, setRescheduleRemark] = useState('');
   const [savingReschedule, setSavingReschedule] = useState(false);
+  const [rescheduleError, setRescheduleError] = useState(null);
+  const [rescheduleLeadSnapshot, setRescheduleLeadSnapshot] = useState(null);
 
   const [demoDialogOpen, setDemoDialogOpen] = useState(false);
+  const [editingDemoId, setEditingDemoId] = useState(null);
   const [demoDate, setDemoDate] = useState('');
   const [demoTime, setDemoTime] = useState('11:00');
   const [demoSalesAgent, setDemoSalesAgent] = useState('');
@@ -801,8 +804,16 @@ export default function HospitalDetailDrawer({
 
   // 2. Reschedule Follow-up
   const handleOpenRescheduleDialog = () => {
-    const defaultDate = currentLead?.nextFollowUpAt
-      ? new Date(currentLead.nextFollowUpAt)
+    const leadSnap = currentLead
+      ? { ...currentLead, _id: currentLead._id || leadId }
+      : leadId
+      ? { _id: leadId }
+      : null;
+    setRescheduleLeadSnapshot(leadSnap);
+    setRescheduleError(null);
+
+    const defaultDate = leadSnap?.nextFollowUpAt
+      ? new Date(leadSnap.nextFollowUpAt)
       : new Date(Date.now() + 86400000);
     const split = splitDateAnd24HTime(defaultDate);
     setRescheduleDate(split.date || formatDateToYYYYMMDD(defaultDate));
@@ -812,18 +823,38 @@ export default function HospitalDetailDrawer({
   };
 
   const handleSaveReschedule = async () => {
-    if (!rescheduleDate) return;
+    if (savingReschedule) return;
+    setRescheduleError(null);
+    const targetLead = rescheduleLeadSnapshot || currentLead;
+    const targetLeadId = targetLead?._id || leadId;
+    if (!targetLeadId) {
+      setRescheduleError('Lead context is missing. Please reopen the hospital details.');
+      return;
+    }
+    if (!rescheduleDate || !/^\d{4}-\d{2}-\d{2}/.test(String(rescheduleDate))) {
+      setRescheduleError('Please select or enter a valid Follow-up Date.');
+      return;
+    }
     setSavingReschedule(true);
     try {
-      const res = await rescheduleFollowUp(currentLead._id, {
+      const res = await rescheduleFollowUp(targetLeadId, {
         followUpDate: rescheduleDate,
         followUpTime: rescheduleTime || '10:00',
         remarks: rescheduleRemark,
       });
       setRescheduleDialogOpen(false);
       notifyUpdated(res?.lead);
+      window.dispatchEvent(
+        new CustomEvent('telecrm:lead-updated', {
+          detail: { leadId: targetLeadId, lead: res?.lead || targetLead },
+        })
+      );
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to reschedule follow-up');
+      setRescheduleError(
+        err.response?.data?.errors?.[0]?.msg ||
+        err.response?.data?.message ||
+        'Failed to reschedule follow-up'
+      );
     } finally {
       setSavingReschedule(false);
     }
@@ -969,6 +1000,7 @@ export default function HospitalDetailDrawer({
       : null;
 
     setDemoLeadSnapshot(leadSnapshot);
+    setEditingDemoId(null);
 
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
@@ -984,6 +1016,45 @@ export default function HospitalDetailDrawer({
     setDemoRemarks('');
     const mapsRes = resolveHospitalMapsLink(leadSnapshot);
     setDemoGoogleMapsUrl(mapsRes?.isAvailable && mapsRes.url ? mapsRes.url : '');
+    setDemoError(null);
+    setScheduledDemoResult(null);
+    initDemoShareRecipient(leadSnapshot);
+    setDemoDialogOpen(true);
+  };
+
+  // Open Demo Dialog in Edit / Change Date mode for an existing Demo
+  const handleOpenEditDemoDialog = (demoItem) => {
+    const leadSnapshot = currentLead
+      ? {
+          ...currentLead,
+          _id: currentLead._id || leadId,
+          contacts: [...contacts],
+          primaryContact: primaryContact || currentLead.primaryContact || null,
+          contactPhone: contactPhone || currentLead.phone || '',
+        }
+      : leadId
+      ? { _id: leadId, contacts: [...contacts] }
+      : null;
+
+    setDemoLeadSnapshot(leadSnapshot);
+    setEditingDemoId(demoItem?._id || null);
+
+    const split = demoItem?.demoDate ? splitDateAnd24HTime(demoItem.demoDate) : { date: '', time: '' };
+    setDemoDate(split.date || (demoItem?.demoDate ? formatDateToYYYYMMDD(new Date(demoItem.demoDate)) : formatDateToYYYYMMDD(new Date())));
+    setDemoTime(demoItem?.demoTime || '11:00');
+
+    const rawAgent = demoItem?.salesAgent || leadSnapshot?.latestDemo?.salesAgent;
+    const existingAgentId = rawAgent && typeof rawAgent === 'object' ? (rawAgent._id || rawAgent.id) : rawAgent;
+    setDemoSalesAgent(existingAgentId || activeAgents[0]?._id || currentUser?._id || '');
+    setDemoRemarks(demoItem?.remarks || '');
+
+    const mapsRes = resolveHospitalMapsLink(leadSnapshot);
+    const resolvedMaps =
+      (typeof demoItem?.googleMapsUrl === 'string' && /^https?:\/\//i.test(demoItem.googleMapsUrl)
+        ? demoItem.googleMapsUrl
+        : '') || (mapsRes?.isAvailable && mapsRes.url ? mapsRes.url : '');
+    setDemoGoogleMapsUrl(resolvedMaps);
+
     setDemoError(null);
     setScheduledDemoResult(null);
     initDemoShareRecipient(leadSnapshot);
@@ -1058,13 +1129,20 @@ export default function HospitalDetailDrawer({
 
     setSavingDemo(true);
     try {
-      const res = await createDemo(targetLeadId, {
-        demoDate,
-        demoTime: String(demoTime).trim(),
-        salesAgent: demoSalesAgent,
-        remarks: (demoRemarks || '').trim(),
-        googleMapsUrl: trimmedMaps || undefined,
-      });
+      const res = editingDemoId
+        ? await updateDemoStatus(targetLeadId, editingDemoId, {
+            status: 'Planned',
+            demoDate,
+            demoTime: String(demoTime).trim(),
+            remarks: (demoRemarks || '').trim(),
+          })
+        : await createDemo(targetLeadId, {
+            demoDate,
+            demoTime: String(demoTime).trim(),
+            salesAgent: demoSalesAgent,
+            remarks: (demoRemarks || '').trim(),
+            googleMapsUrl: trimmedMaps || undefined,
+          });
 
       const savedDemo = res?.demo || res?.data?.demo || {};
       const resolvedMaps =

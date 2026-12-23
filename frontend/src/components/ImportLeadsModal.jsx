@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Dialog, DialogTitle, DialogContent, DialogActions,
-  Box, Typography, Button, IconButton, Alert, Paper,
+  Box, Typography, Button, IconButton, Alert, Paper, Grid,
   Table, TableBody, TableCell, TableContainer, TableHead,
   TableRow, Chip, CircularProgress, LinearProgress,
   FormControl, InputLabel, Select, MenuItem, Tooltip,
@@ -160,7 +160,7 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
     }
 
     setStep('completed');
-    if (onSuccess) {
+    if (onSuccess && failed === 0 && success > 0) {
       onSuccess({ successCount: success, failCount: failed });
     }
   };
