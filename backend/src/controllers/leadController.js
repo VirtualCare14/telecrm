@@ -21,10 +21,14 @@ exports.createLead = async (req, res, next) => {
   const session = await mongoose.startSession();
   session.startTransaction();
   try {
-    const { organizationName, contactNumber, phone, industry, organizationType, address, leadSource, remarks, sourceRemarks, contacts, currentOwner, leadTemperature, temperature } = req.body;
+    const { organizationName, contactNumber, phone, industry, organizationType, category, address, city, mapsLink, googleMapsUrl, leadSource, remarks, sourceRemarks, contacts, currentOwner, leadTemperature, temperature } = req.body;
     const rawContactNumber = String(
       contactNumber || phone || (Array.isArray(contacts) && contacts[0]?.phone) || ''
     ).trim();
+    const resolvedCategory = String(category || '').trim();
+    const resolvedOrgType = String(organizationType || resolvedCategory || '').trim();
+    const resolvedCity = String(city || '').trim();
+    const resolvedMapsLink = String(mapsLink || googleMapsUrl || '').trim();
     if (!organizationName || !leadSource) {
       await session.abortTransaction();
       session.endSession();
@@ -133,6 +137,25 @@ exports.createLead = async (req, res, next) => {
           verifiedBy: req.userId,
           source: rawHosp.source || 'Lead Entry',
         };
+      }
+    }
+
+    // Extract coordinates from Maps Link if supplied and hospCoords wasn't explicitly set
+    if (!hospCoords && resolvedMapsLink) {
+      const coordMatch = resolvedMapsLink.match(/(?:@|[?&](?:q|query)=)(-?\d+\.?\d*),\s*(-?\d+\.?\d*)/);
+      if (coordMatch) {
+        const parsedLat = Number(coordMatch[1]);
+        const parsedLng = Number(coordMatch[2]);
+        if (!Number.isNaN(parsedLat) && parsedLat >= -90 && parsedLat <= 90 && !Number.isNaN(parsedLng) && parsedLng >= -180 && parsedLng <= 180) {
+          hospCoords = {
+            latitude: parsedLat,
+            longitude: parsedLng,
+            isVerified: true,
+            verifiedAt: new Date(),
+            verifiedBy: req.userId,
+            source: 'Maps Link',
+          };
+        }
       }
     }
 
@@ -278,7 +301,13 @@ exports.createLead = async (req, res, next) => {
       leadNumber, organizationName,
       contactNumber: rawContactNumber,
       phone: rawContactNumber,
-      industry, organizationType, address,
+      industry,
+      organizationType: resolvedOrgType,
+      category: resolvedCategory,
+      address,
+      city: resolvedCity,
+      mapsLink: resolvedMapsLink,
+      googleMapsUrl: resolvedMapsLink,
       leadSource,
       remarks: initialRemark,
       sourceRemarks: initialRemark,
@@ -406,6 +435,87 @@ exports.checkDuplicates = async (req, res, next) => {
       matches.push(...cps2.map(c => ({ type: 'contact', contact: c })));
     }
     res.json({ matches });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.checkImportDuplicates = async (req, res, next) => {
+  try {
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    if (rows.length === 0) {
+      return res.json({ duplicates: [] });
+    }
+
+    const normalizeOrg = (str) =>
+      String(str || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const normalizePhoneKey = (str) => {
+      const digits = String(str || '').replace(/\D/g, '');
+      if (digits.length >= 10) return digits.slice(-10);
+      return digits;
+    };
+
+    const [existingLeads, existingContacts] = await Promise.all([
+      Lead.find({}).select('_id leadNumber organizationName contactNumber phone').lean(),
+      ContactPerson.find({ phone: { $exists: true, $nin: ['', '—'] } }).select('lead phone').lean(),
+    ]);
+
+    const orgMap = new Map();
+    const phoneMap = new Map();
+    const leadById = new Map();
+
+    for (const l of existingLeads) {
+      leadById.set(String(l._id), l);
+      const oKey = normalizeOrg(l.organizationName);
+      if (oKey && !orgMap.has(oKey)) {
+        orgMap.set(oKey, l);
+      }
+      for (const rawP of [l.contactNumber, l.phone]) {
+        const pKey = normalizePhoneKey(rawP);
+        if (pKey && pKey.length >= 7 && !phoneMap.has(pKey)) {
+          phoneMap.set(pKey, l);
+        }
+      }
+    }
+
+    for (const c of existingContacts) {
+      const pKey = normalizePhoneKey(c.phone);
+      const parentLead = c.lead ? leadById.get(String(c.lead)) : null;
+      if (pKey && pKey.length >= 7 && parentLead && !phoneMap.has(pKey)) {
+        phoneMap.set(pKey, parentLead);
+      }
+    }
+
+    const duplicates = [];
+    for (const row of rows) {
+      const rowNumber = row.rowNumber;
+      const oKey = normalizeOrg(row.organizationName);
+      const pKey = normalizePhoneKey(row.phone);
+
+      let matched = null;
+      let matchType = '';
+
+      if (oKey && orgMap.has(oKey)) {
+        matched = orgMap.get(oKey);
+        matchType = 'Organization Name';
+      } else if (pKey && pKey.length >= 7 && phoneMap.has(pKey)) {
+        matched = phoneMap.get(pKey);
+        matchType = 'Phone Number';
+      }
+
+      if (matched) {
+        duplicates.push({
+          rowNumber,
+          matchType,
+          matchedLeadId: matched._id,
+          matchedLeadNumber: matched.leadNumber || '',
+          matchedOrganizationName: matched.organizationName || '',
+          reason: `Already exists in CRM (${matchType}: ${matched.leadNumber ? `#${matched.leadNumber} ` : ''}${matched.organizationName})`,
+        });
+      }
+    }
+
+    res.json({ duplicates });
   } catch (err) {
     next(err);
   }

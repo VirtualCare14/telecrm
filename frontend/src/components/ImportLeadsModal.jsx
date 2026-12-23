@@ -12,7 +12,7 @@ import {
   ErrorOutline, Warning, Refresh, Check, Description,
   Business, ArrowForward, InsertDriveFile
 } from '@mui/icons-material';
-import { createLead } from '../services/leadsService';
+import { createLead, checkImportDuplicates } from '../services/leadsService';
 import { getActiveAgents } from '../services/agentService';
 import { useAuthStore } from '../store/authStore';
 import {
@@ -93,7 +93,51 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
 
     try {
       const result = await parseExcelFile(selectedFile);
-      setParsedResult(result);
+
+      // Check valid rows against existing CRM database to auto-remove duplicates
+      const candidateRows = result.rows
+        .filter((r) => r.isValid)
+        .map((r) => ({
+          rowNumber: r.rowNumber,
+          organizationName: r.display.organizationName,
+          phone: r.display.phone,
+        }));
+
+      let dbDuplicates = [];
+      if (candidateRows.length > 0) {
+        try {
+          dbDuplicates = await checkImportDuplicates(candidateRows);
+        } catch (_) {
+          dbDuplicates = [];
+        }
+      }
+
+      const dupMap = new Map(dbDuplicates.map((d) => [d.rowNumber, d.reason]));
+      const mergedRows = result.rows.map((r) => {
+        if (r.isValid && dupMap.has(r.rowNumber)) {
+          const reason = dupMap.get(r.rowNumber);
+          return {
+            ...r,
+            isValid: false,
+            isDuplicate: true,
+            duplicateReason: reason,
+            errors: [reason],
+          };
+        }
+        return r;
+      });
+
+      const validCount = mergedRows.filter((r) => r.isValid).length;
+      const duplicateCount = mergedRows.filter((r) => r.isDuplicate).length;
+      const invalidCount = mergedRows.filter((r) => !r.isValid && !r.isDuplicate).length;
+
+      setParsedResult({
+        ...result,
+        rows: mergedRows,
+        validCount,
+        duplicateCount,
+        invalidCount,
+      });
       setStep('preview');
     } catch (err) {
       setParseError(err.message || 'Failed to read Excel file. Please ensure it has valid columns.');
@@ -168,7 +212,8 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
   // Filter rows for preview
   const displayedRows = (parsedResult?.rows || []).filter((r) => {
     if (previewTab === 'valid') return r.isValid;
-    if (previewTab === 'invalid') return !r.isValid;
+    if (previewTab === 'duplicates') return r.isDuplicate;
+    if (previewTab === 'invalid') return !r.isValid && !r.isDuplicate;
     return true;
   });
 
@@ -357,14 +402,14 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
                     key={idx}
                     label={col}
                     size="small"
-                    color={['Organization Name', 'Contact Person', 'Phone Number', 'Lead Source'].includes(col) ? 'primary' : 'default'}
-                    variant={['Organization Name', 'Contact Person', 'Phone Number', 'Lead Source'].includes(col) ? 'filled' : 'outlined'}
+                    color={['Organization Name', 'Contact Person', 'Phone', 'Address', 'Source'].includes(col) ? 'primary' : 'default'}
+                    variant={['Organization Name', 'Contact Person', 'Phone', 'Address', 'Source'].includes(col) ? 'filled' : 'outlined'}
                     sx={{ fontWeight: 600, fontSize: '0.75rem', borderRadius: 1.5 }}
                   />
                 ))}
               </Box>
               <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 1.5 }}>
-                * <strong>Organization Name</strong>, <strong>Contact Person</strong>, <strong>Phone Number</strong>, and <strong>Lead Source</strong> (Google, Referral, Other) are required. If Lead Source is <em>Other</em>, <strong>Please Specify Source</strong> is required.
+                * <strong>Organization Name</strong>, <strong>Contact Person</strong>, <strong>Phone</strong>, <strong>Address</strong>, and <strong>Source</strong> are required. Optional columns: <strong>Category</strong>, <strong>City</strong>, <strong>Maps Link</strong>, <strong>Email</strong>, and <strong>Remarks</strong>.
               </Typography>
             </Paper>
           </Box>
@@ -374,20 +419,30 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
         {step === 'preview' && parsedResult && (
           <Box>
             {/* Summary KPI Pills */}
-            <Grid container spacing={2} sx={{ mb: 2.5 }}>
-              <Grid item xs={12} sm={4}>
+            <Grid container spacing={2} sx={{ mb: 2 }}>
+              <Grid item xs={12} sm={3}>
                 <Paper elevation={0} sx={{ p: 2, borderRadius: 2, border: '1px solid', borderColor: 'divider', bgcolor: '#ffffff' }}>
                   <Typography variant="caption" color="text.secondary" fontWeight={600}>Total Rows Found</Typography>
                   <Typography variant="h5" fontWeight={700} color="text.primary">{parsedResult.totalRows}</Typography>
                 </Paper>
               </Grid>
-              <Grid item xs={12} sm={4}>
+              <Grid item xs={12} sm={3}>
                 <Paper elevation={0} sx={{ p: 2, borderRadius: 2, border: '1px solid', borderColor: 'rgba(16, 185, 129, 0.3)', bgcolor: 'rgba(16, 185, 129, 0.06)' }}>
-                  <Typography variant="caption" color="#059669" fontWeight={600}>Valid Rows (Ready to Import)</Typography>
+                  <Typography variant="caption" color="#059669" fontWeight={600}>Unique Valid Leads</Typography>
                   <Typography variant="h5" fontWeight={700} color="#059669">{parsedResult.validCount}</Typography>
                 </Paper>
               </Grid>
-              <Grid item xs={12} sm={4}>
+              <Grid item xs={12} sm={3}>
+                <Paper elevation={0} sx={{ p: 2, borderRadius: 2, border: '1px solid', borderColor: parsedResult.duplicateCount > 0 ? 'rgba(245, 158, 11, 0.4)' : 'divider', bgcolor: parsedResult.duplicateCount > 0 ? 'rgba(245, 158, 11, 0.08)' : '#ffffff' }}>
+                  <Typography variant="caption" color={parsedResult.duplicateCount > 0 ? '#b45309' : 'text.secondary'} fontWeight={600}>
+                    Duplicates Removed
+                  </Typography>
+                  <Typography variant="h5" fontWeight={700} color={parsedResult.duplicateCount > 0 ? '#b45309' : 'text.secondary'}>
+                    {parsedResult.duplicateCount || 0}
+                  </Typography>
+                </Paper>
+              </Grid>
+              <Grid item xs={12} sm={3}>
                 <Paper elevation={0} sx={{ p: 2, borderRadius: 2, border: '1px solid', borderColor: parsedResult.invalidCount > 0 ? 'rgba(239, 68, 68, 0.3)' : 'divider', bgcolor: parsedResult.invalidCount > 0 ? 'rgba(239, 68, 68, 0.06)' : '#ffffff' }}>
                   <Typography variant="caption" color={parsedResult.invalidCount > 0 ? '#dc2626' : 'text.secondary'} fontWeight={600}>
                     Invalid Rows (Errors)
@@ -398,6 +453,12 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
                 </Paper>
               </Grid>
             </Grid>
+
+            {parsedResult.duplicateCount > 0 && (
+              <Alert severity="warning" sx={{ mb: 2, borderRadius: 2 }}>
+                <strong>{parsedResult.duplicateCount}</strong> duplicate lead{parsedResult.duplicateCount === 1 ? ' was' : 's were'} automatically detected and removed from the import queue (matching existing CRM records or duplicate rows in this Excel file). Only <strong>{parsedResult.validCount}</strong> unique lead{parsedResult.validCount === 1 ? '' : 's'} will be imported.
+              </Alert>
+            )}
 
             {/* Admin Assignment Option */}
             {isAdmin && (
@@ -442,8 +503,9 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
                 }}
               >
                 <Tab label={`All Rows (${parsedResult.totalRows})`} value="all" />
-                <Tab label={`Valid Only (${parsedResult.validCount})`} value="valid" />
-                <Tab label={`Invalid Only (${parsedResult.invalidCount})`} value="invalid" />
+                <Tab label={`Unique Valid (${parsedResult.validCount})`} value="valid" />
+                <Tab label={`Duplicates Removed (${parsedResult.duplicateCount || 0})`} value="duplicates" />
+                <Tab label={`Invalid (${parsedResult.invalidCount})`} value="invalid" />
               </Tabs>
 
               <Typography variant="caption" sx={{ color: 'text.secondary' }}>
@@ -460,9 +522,13 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
                     <TableCell sx={{ fontWeight: 700, width: 90 }}>Status</TableCell>
                     <TableCell sx={{ fontWeight: 700 }}>Organization Name</TableCell>
                     <TableCell sx={{ fontWeight: 700 }}>Contact Person</TableCell>
-                    <TableCell sx={{ fontWeight: 700 }}>Phone Number</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Phone</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Address</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Source</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Category</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>City</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Maps Link</TableCell>
                     <TableCell sx={{ fontWeight: 700 }}>Email</TableCell>
-                    <TableCell sx={{ fontWeight: 700 }}>Lead Source</TableCell>
                     <TableCell sx={{ fontWeight: 700 }}>Remarks</TableCell>
                     <TableCell sx={{ fontWeight: 700 }}>Validation Issues</TableCell>
                   </TableRow>
@@ -470,7 +536,7 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
                 <TableBody>
                   {displayedRows.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={9} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                      <TableCell colSpan={13} align="center" sx={{ py: 4, color: 'text.secondary' }}>
                         No rows match the selected filter.
                       </TableCell>
                     </TableRow>
@@ -501,6 +567,20 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
                                 border: '1px solid rgba(16, 185, 129, 0.3)'
                               }}
                             />
+                          ) : row.isDuplicate ? (
+                            <Chip
+                              icon={<Warning sx={{ fontSize: '14px !important' }} />}
+                              label="Duplicate"
+                              size="small"
+                              sx={{
+                                height: 22,
+                                fontSize: '0.7rem',
+                                fontWeight: 700,
+                                bgcolor: 'rgba(245, 158, 11, 0.15)',
+                                color: '#b45309',
+                                border: '1px solid rgba(245, 158, 11, 0.4)'
+                              }}
+                            />
                           ) : (
                             <Chip
                               icon={<ErrorOutline sx={{ fontSize: '14px !important' }} />}
@@ -526,8 +606,8 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
                         <TableCell>
                           {row.display.phone || <span style={{ color: '#ef4444' }}>Missing</span>}
                         </TableCell>
-                        <TableCell sx={{ color: 'text.secondary' }}>
-                          {row.display.email || '—'}
+                        <TableCell sx={{ maxWidth: 160, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'text.secondary' }}>
+                          {row.display.address || <span style={{ color: '#ef4444' }}>Missing</span>}
                         </TableCell>
                         <TableCell>
                           <Chip
@@ -536,6 +616,18 @@ export default function ImportLeadsModal({ open, onClose, onSuccess }) {
                             variant="outlined"
                             sx={{ height: 20, fontSize: '0.7rem' }}
                           />
+                        </TableCell>
+                        <TableCell sx={{ color: 'text.secondary' }}>
+                          {row.display.category || '—'}
+                        </TableCell>
+                        <TableCell sx={{ color: 'text.secondary' }}>
+                          {row.display.city || '—'}
+                        </TableCell>
+                        <TableCell sx={{ maxWidth: 140, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'text.secondary' }}>
+                          {row.display.mapsLink || '—'}
+                        </TableCell>
+                        <TableCell sx={{ color: 'text.secondary' }}>
+                          {row.display.email || '—'}
                         </TableCell>
                         <TableCell sx={{ maxWidth: 150, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'text.secondary' }}>
                           {row.display.remarks || '—'}

@@ -10,6 +10,11 @@ export async function checkDuplicates(data) {
   return res.data.matches;
 }
 
+export async function checkImportDuplicates(rows) {
+  const res = await api.post('/leads/check-import-duplicates', { rows });
+  return res.data.duplicates || [];
+}
+
 export async function listLeads(params) {
   const res = await api.get('/leads', { params });
   return res.data;

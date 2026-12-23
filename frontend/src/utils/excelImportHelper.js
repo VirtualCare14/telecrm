@@ -3,15 +3,43 @@ import * as XLSX from 'xlsx';
 export const EXCEL_COLUMNS = [
   'Organization Name',
   'Contact Person',
-  'Phone Number',
-  'Email',
+  'Phone',
   'Address',
-  'Lead Source',
-  'Please Specify Source',
+  'Source',
+  'Category',
+  'City',
+  'Maps Link',
+  'Email',
   'Remarks'
 ];
 
+export const REQUIRED_EXCEL_COLUMNS = [
+  'Organization Name',
+  'Contact Person',
+  'Phone',
+  'Address',
+  'Source'
+];
+
 export const ALLOWED_LEAD_SOURCES = ['Google', 'Referral', 'Other'];
+
+/**
+ * Helper to look up a cell value by any of several possible column header names (case/whitespace insensitive)
+ */
+function getCellValue(rawRow, candidates) {
+  if (!rawRow || typeof rawRow !== 'object') return '';
+  const normalizedMap = {};
+  for (const key of Object.keys(rawRow)) {
+    normalizedMap[key.trim().toLowerCase()] = rawRow[key];
+  }
+  for (const c of candidates) {
+    const val = normalizedMap[c.toLowerCase()];
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      return val;
+    }
+  }
+  return '';
+}
 
 /**
  * Clean and format phone number from Excel raw value
@@ -37,15 +65,18 @@ export function validateLeadRow(rawRow, rowIndex) {
   const errors = [];
   const fieldErrors = {};
 
-  // Extract raw values with trimmed keys
-  const orgName = (rawRow['Organization Name'] || rawRow['organization name'] || rawRow['Organization'] || rawRow['Org Name'] || '').toString().trim();
-  const contactPerson = (rawRow['Contact Person'] || rawRow['contact person'] || rawRow['Contact Name'] || rawRow['Name'] || rawRow['Primary Contact'] || '').toString().trim();
-  const rawPhone = cleanExcelPhone(rawRow['Phone Number'] || rawRow['phone number'] || rawRow['Phone'] || rawRow['Mobile'] || rawRow['Contact Number']);
-  const email = (rawRow['Email'] || rawRow['email'] || rawRow['Email Address'] || '').toString().trim();
-  const address = (rawRow['Address'] || rawRow['address'] || '').toString().trim();
-  const rawLeadSource = (rawRow['Lead Source'] || rawRow['lead source'] || rawRow['Source'] || '').toString().trim();
-  const specifySource = (rawRow['Please Specify Source'] || rawRow['please specify source'] || rawRow['Specify Source'] || rawRow['Custom Source'] || '').toString().trim();
-  const remarks = (rawRow['Remarks'] || rawRow['remarks'] || rawRow['Notes'] || '').toString().trim();
+  // Extract raw values with trimmed/flexible column headers
+  const orgName = String(getCellValue(rawRow, ['Organization Name', 'Organization', 'Org Name', 'Hospital Name'])).trim();
+  const contactPerson = String(getCellValue(rawRow, ['Contact Person', 'Contact Name', 'Name', 'Primary Contact'])).trim();
+  const rawPhone = cleanExcelPhone(getCellValue(rawRow, ['Phone', 'Phone Number', 'Mobile', 'Contact Number']));
+  const address = String(getCellValue(rawRow, ['Address', 'Full Address'])).trim();
+  const rawLeadSource = String(getCellValue(rawRow, ['Source', 'Lead Source'])).trim();
+  const specifySource = String(getCellValue(rawRow, ['Please Specify Source', 'Specify Source', 'Custom Source'])).trim();
+  const category = String(getCellValue(rawRow, ['Category', 'Organization Type', 'Type'])).trim();
+  const city = String(getCellValue(rawRow, ['City', 'Town', 'Location'])).trim();
+  const mapsLink = String(getCellValue(rawRow, ['Maps Link', 'Google Maps Link', 'Google Maps URL', 'Map Link', 'Maps'])).trim();
+  const email = String(getCellValue(rawRow, ['Email', 'Email Address'])).trim();
+  const remarks = String(getCellValue(rawRow, ['Remarks', 'Notes', 'Remark'])).trim();
 
   // 1. Organization Name validation
   if (!orgName) {
@@ -61,18 +92,24 @@ export function validateLeadRow(rawRow, rowIndex) {
 
   // 3. Phone Number validation
   if (!rawPhone) {
-    errors.push('Phone Number is required');
+    errors.push('Phone is required');
     fieldErrors.phone = 'Required';
   } else {
     const digits = rawPhone.replace(/\D/g, '');
     const isValidFormat = /^\+?[0-9\s\-()]{7,20}$/.test(rawPhone) && digits.length >= 7 && digits.length <= 15;
     if (!isValidFormat) {
-      errors.push('Phone number must be valid (7-15 digits)');
+      errors.push('Phone must be valid (7-15 digits)');
       fieldErrors.phone = 'Invalid (7-15 digits)';
     }
   }
 
-  // 4. Email validation (optional, but must be valid if provided)
+  // 4. Address validation
+  if (!address && !city) {
+    errors.push('Address is required');
+    fieldErrors.address = 'Required';
+  }
+
+  // 5. Email validation (optional, but must be valid if provided)
   if (email) {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email)) {
@@ -81,32 +118,33 @@ export function validateLeadRow(rawRow, rowIndex) {
     }
   }
 
-  // 5. Lead Source validation
+  // 6. Maps Link validation (optional, must look like URL if provided)
+  if (mapsLink && !/^https?:\/\//i.test(mapsLink)) {
+    errors.push('Maps Link must start with http:// or https://');
+    fieldErrors.mapsLink = 'Invalid URL';
+  }
+
+  // 7. Source validation (supports Google, Referral, Other, or any custom source directly from sheet)
   let finalLeadSource = '';
   if (!rawLeadSource) {
-    errors.push('Lead Source is required (Google, Referral, Other)');
+    errors.push('Source is required');
     fieldErrors.leadSource = 'Required';
   } else {
     const matchSource = ALLOWED_LEAD_SOURCES.find(
       (s) => s.toLowerCase() === rawLeadSource.toLowerCase()
     );
 
-    if (!matchSource) {
-      errors.push('Lead Source must be Google, Referral, or Other');
-      fieldErrors.leadSource = 'Must be Google, Referral, or Other';
-    } else if (matchSource === 'Other') {
-      if (!specifySource) {
-        errors.push('Please Specify Source is required when Lead Source is Other');
-        fieldErrors.specifySource = 'Specify Source required for Other';
-      } else {
-        finalLeadSource = specifySource;
-      }
-    } else {
+    if (matchSource === 'Other') {
+      finalLeadSource = specifySource || 'Other';
+    } else if (matchSource) {
       finalLeadSource = matchSource;
+    } else {
+      finalLeadSource = rawLeadSource;
     }
   }
 
   const isValid = errors.length === 0;
+  const fullAddress = address || city;
 
   return {
     rowNumber: rowIndex + 1,
@@ -117,18 +155,26 @@ export function validateLeadRow(rawRow, rowIndex) {
       organizationName: orgName,
       contactPerson,
       phone: rawPhone,
-      email,
-      address,
+      address: fullAddress,
       leadSource: rawLeadSource,
       specifySource,
       finalLeadSource,
+      category,
+      city,
+      mapsLink,
+      email,
       remarks,
     },
     payload: isValid ? {
       organizationName: orgName,
       contactNumber: rawPhone,
       phone: rawPhone,
-      address,
+      address: fullAddress,
+      city,
+      category,
+      organizationType: category,
+      mapsLink,
+      googleMapsUrl: mapsLink,
       leadSource: finalLeadSource,
       remarks,
       contacts: [{
@@ -167,17 +213,63 @@ export async function parseExcelFile(file) {
           return reject(new Error('The uploaded Excel sheet is empty. Please add lead rows to import.'));
         }
 
-        // Validate each row
-        const validatedRows = rawRows.map((row, idx) => validateLeadRow(row, idx));
+        // Validate each row and detect duplicates within the Excel sheet
+        const seenOrgs = new Map();
+        const seenPhones = new Map();
+        const normalizeOrgKey = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        const normalizePhoneKey = (s) => {
+          const d = String(s || '').replace(/\D/g, '');
+          return d.length >= 10 ? d.slice(-10) : d;
+        };
+
+        const validatedRows = rawRows.map((row, idx) => {
+          const item = validateLeadRow(row, idx);
+          if (!item.isValid) {
+            return { ...item, isDuplicate: false, duplicateReason: '' };
+          }
+
+          const oKey = normalizeOrgKey(item.display.organizationName);
+          const pKey = normalizePhoneKey(item.display.phone);
+
+          if (oKey && seenOrgs.has(oKey)) {
+            const firstRow = seenOrgs.get(oKey);
+            const reason = `Duplicate in Excel sheet (same Organization Name as Row #${firstRow})`;
+            return {
+              ...item,
+              isValid: false,
+              isDuplicate: true,
+              duplicateReason: reason,
+              errors: [reason],
+            };
+          }
+          if (pKey && pKey.length >= 7 && seenPhones.has(pKey)) {
+            const firstRow = seenPhones.get(pKey);
+            const reason = `Duplicate in Excel sheet (same Phone as Row #${firstRow})`;
+            return {
+              ...item,
+              isValid: false,
+              isDuplicate: true,
+              duplicateReason: reason,
+              errors: [reason],
+            };
+          }
+
+          if (oKey) seenOrgs.set(oKey, item.rowNumber);
+          if (pKey && pKey.length >= 7) seenPhones.set(pKey, item.rowNumber);
+
+          return { ...item, isDuplicate: false, duplicateReason: '' };
+        });
 
         const validCount = validatedRows.filter((r) => r.isValid).length;
-        const invalidCount = validatedRows.filter((r) => !r.isValid).length;
+        const duplicateCount = validatedRows.filter((r) => r.isDuplicate).length;
+        const invalidCount = validatedRows.filter((r) => !r.isValid && !r.isDuplicate).length;
 
         resolve({
           fileName: file.name,
           sheetName: firstSheetName,
           totalRows: validatedRows.length,
           validCount,
+          duplicateCount,
           invalidCount,
           rows: validatedRows,
         });
@@ -201,11 +293,13 @@ export function downloadExcelTemplate() {
   const headers = [
     'Organization Name',
     'Contact Person',
-    'Phone Number',
-    'Email',
+    'Phone',
     'Address',
-    'Lead Source',
-    'Please Specify Source',
+    'Source',
+    'Category',
+    'City',
+    'Maps Link',
+    'Email',
     'Remarks'
   ];
 
@@ -213,31 +307,37 @@ export function downloadExcelTemplate() {
     {
       'Organization Name': 'Apex Healthcare Clinic',
       'Contact Person': 'Dr. Rajesh Sharma',
-      'Phone Number': '9876543210',
+      'Phone': '9876543210',
+      'Address': '123 MG Road, Sector 14',
+      'Source': 'Google',
+      'Category': 'Clinic',
+      'City': 'Gurugram',
+      'Maps Link': 'https://www.google.com/maps/search/?api=1&query=28.4595,77.0266',
       'Email': 'rajesh@apexhealth.com',
-      'Address': '123 MG Road, Mumbai, MH',
-      'Lead Source': 'Google',
-      'Please Specify Source': '',
       'Remarks': 'Interested in CRM billing and patient scheduling module'
     },
     {
       'Organization Name': 'Care Plus Diagnostic Centre',
       'Contact Person': 'Ananya Verma',
-      'Phone Number': '9811223344',
+      'Phone': '9811223344',
+      'Address': 'Sector 18, Main Market',
+      'Source': 'Referral',
+      'Category': 'Diagnostic Centre',
+      'City': 'Noida',
+      'Maps Link': 'https://www.google.com/maps/search/?api=1&query=Care+Plus+Diagnostic+Noida',
       'Email': 'ananya@careplus.in',
-      'Address': 'Sector 18, Noida, UP',
-      'Lead Source': 'Referral',
-      'Please Specify Source': '',
       'Remarks': 'Referred by Dr. Batra, requested product walkthrough'
     },
     {
       'Organization Name': 'Metro Multispeciality Hospital',
       'Contact Person': 'Vikram Malhotra',
-      'Phone Number': '9822334455',
+      'Phone': '9822334455',
+      'Address': 'Park Street',
+      'Source': 'Medical Expo 2026',
+      'Category': 'Hospital',
+      'City': 'Kolkata',
+      'Maps Link': '',
       'Email': 'vikram@metrohospital.org',
-      'Address': 'Park Street, Kolkata, WB',
-      'Lead Source': 'Other',
-      'Please Specify Source': 'Medical Expo 2026',
       'Remarks': 'Met at trade expo, interested in multi-branch setup'
     }
   ];
@@ -248,12 +348,14 @@ export function downloadExcelTemplate() {
   worksheet['!cols'] = [
     { wch: 30 }, // Organization Name
     { wch: 22 }, // Contact Person
-    { wch: 18 }, // Phone Number
-    { wch: 26 }, // Email
+    { wch: 16 }, // Phone
     { wch: 30 }, // Address
-    { wch: 16 }, // Lead Source
-    { wch: 24 }, // Please Specify Source
-    { wch: 45 }, // Remarks
+    { wch: 18 }, // Source
+    { wch: 20 }, // Category
+    { wch: 16 }, // City
+    { wch: 38 }, // Maps Link
+    { wch: 26 }, // Email
+    { wch: 42 }, // Remarks
   ];
 
   const workbook = XLSX.utils.book_new();

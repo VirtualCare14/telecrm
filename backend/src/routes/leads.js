@@ -16,6 +16,7 @@ router.post('/', authenticate, authorizeRole(['ADMIN', 'AGENT']), leadValidator.
 
 // Duplicate check available to authenticated users
 router.post('/check-duplicates', authenticate, leadCtrl.checkDuplicates);
+router.post('/check-import-duplicates', authenticate, leadCtrl.checkImportDuplicates);
 
 // List leads (Admin can pass owner filter; Agent sees own leads)
 router.get('/', authenticate, leadCtrl.listLeads);
